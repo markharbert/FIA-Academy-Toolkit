@@ -46,3 +46,4 @@
 - [Personal identities and shared workspaces](workspace-identities.md) — one teammate login; protect existing passwords and separate paid membership from Project Manager collaboration.
 - [Merge marker detection](merge-marker-detection.md) — decorative equals-sign comment separators can falsely block merge completion.
 - [Workspace calendar grants](workspace-calendar-grants.md) — shared subscriptions stay actor- and invitation-bound; rejoining must not revive a revoked link.
+- [Vault video hosting](vault-video-hosting.md) — replace Vimeo for Vault Manager; Bunny.net is being evaluated for in-site uploads into collections.
