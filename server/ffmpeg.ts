@@ -546,7 +546,7 @@ export async function extractRemoteAudioSegments(
   onProgress?: (progress: number) => void,
 ): Promise<AudioSegmentsResult> {
   const outputPattern = path.join(uploadsDir, `${outputPrefix}-%03d.mp3`);
-  console.log(`[FFmpeg] Extracting remote Vimeo audio in ${segmentDurationSeconds}s segments...`);
+  console.log(`[FFmpeg] Extracting remote video audio in ${segmentDurationSeconds}s segments...`);
   return new Promise((resolve) => {
     const ffmpeg = spawn("ffmpeg", [
       "-i", videoUrl,
@@ -585,19 +585,19 @@ export async function extractRemoteAudioSegments(
         console.log(`[FFmpeg] Extracted ${segmentPaths.length} remote audio segment(s)`);
         resolve({ success: true, segmentPaths, segmentDurationSeconds });
       } else {
-        const safeError = stderr.replaceAll(videoUrl, "[Vimeo URL redacted]");
+        const safeError = stderr.replaceAll(videoUrl, "[Video URL redacted]");
         console.error("[FFmpeg] Remote audio extraction failed:", safeError.slice(-500));
         resolve({
           success: false,
           segmentPaths,
           segmentDurationSeconds,
-          error: "Could not extract audio from this Vimeo video.",
+          error: "Could not extract audio from this video.",
         });
       }
     });
     ffmpeg.on("error", (error) => {
       console.error("[FFmpeg] Remote audio extraction process failed:", error.message);
-      resolve({ success: false, error: "FFmpeg could not process the Vimeo video." });
+      resolve({ success: false, error: "FFmpeg could not process the video." });
     });
   });
 }

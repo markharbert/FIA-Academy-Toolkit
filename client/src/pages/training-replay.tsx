@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
 import Player from "@vimeo/player";
+import { BunnyVideoPlayer, type BunnyPlayerHandle } from "@/components/bunny-video-player";
+import { parseBunnyVideoUrl } from "@shared/bunny-video";
 import DOMPurify from "dompurify";
 import { ArrowLeft, CheckCircle2, ChevronDown, Clock, CornerDownRight, ExternalLink, FileText, Loader2, MessageCircle, Play, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -247,6 +249,7 @@ export default function TrainingReplayPage() {
   const [videoCurrentTime, setVideoCurrentTime] = useState(0);
   const vimeoPlayerRef = useRef<HTMLIFrameElement>(null);
   const vimeoPlayerApiRef = useRef<Player | null>(null);
+  const bunnyPlayerRef = useRef<BunnyPlayerHandle>(null);
   const transcriptScrollContainerRef = useRef<HTMLDivElement>(null);
   const activeTranscriptWordRef = useRef<HTMLSpanElement>(null);
   const lastScrolledWordRef = useRef<number | null>(null);
@@ -266,6 +269,7 @@ export default function TrainingReplayPage() {
   const initialTime = Math.max(0, Number(new URLSearchParams(window.location.search).get("t")) || 0);
   const embedUrl = getEmbedUrl(replay?.videoUrl, initialTime);
   const isVimeoReplay = Boolean(replay?.videoUrl?.includes("vimeo.com"));
+  const isBunnyReplay = Boolean(parseBunnyVideoUrl(replay?.videoUrl));
   const isDirectVideo = Boolean(replay?.videoUrl && !embedUrl && /\.(?:mp4|webm|ogg)(?:$|[?#])/i.test(replay.videoUrl));
   const directVideoRef = useRef<HTMLVideoElement>(null);
   const chapters = useMemo(() => replay?.transcriptChapters ?? [], [replay?.transcriptChapters]);
@@ -422,7 +426,10 @@ export default function TrainingReplayPage() {
   }, [queryClient, replay?.hasTranscript, slug]);
 
   const seekToChapter = (seconds: number) => {
-    if (isVimeoReplay) {
+    if (isBunnyReplay) {
+      bunnyPlayerRef.current?.seek(seconds);
+      setVideoCurrentTime(seconds);
+    } else if (isVimeoReplay) {
       void vimeoPlayerApiRef.current?.setCurrentTime(seconds);
     } else if (isDirectVideo && directVideoRef.current) {
       directVideoRef.current.currentTime = seconds;
@@ -695,6 +702,15 @@ export default function TrainingReplayPage() {
                 title={replay.title}
               />
             </div>
+          </div>
+        ) : isBunnyReplay ? (
+          <div className="mx-auto mb-8 w-full max-w-[1100px]">
+            <BunnyVideoPlayer ref={bunnyPlayerRef}
+              playbackEndpoint={`/api/training/replays/${slug}/bunny-playback`}
+              title={replay.title} initialTime={initialTime}
+              onTimeUpdate={(seconds) => {
+                if (transcriptTrackingActiveRef.current) setVideoCurrentTime(seconds);
+              }} />
           </div>
         ) : isDirectVideo && replay.videoUrl ? (
           <div className="mx-auto mb-8 w-full max-w-[1100px]">

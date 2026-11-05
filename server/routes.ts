@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { registerBunnyRoutes } from "./bunny-routes";
+import { requireConfiguredBunnyReference } from "./bunny";
+import { parseBunnyVideoUrl } from "../shared/bunny-video";
 import type { Express, Request, Response, NextFunction } from "express";
 import { registerProjectsMcpRoutes } from "./projects-mcp/routes";
 import { readContent, readContentItems, updateContentFromBrowser } from "./projects-mcp/content";
@@ -144,6 +147,25 @@ async function trySyncVimeoChapters(
     console.error(`[Vimeo chapter sync] ${context}:`, message);
     return { vimeoChaptersSynced: false, vimeoChapterSyncMessage: message };
   }
+}
+
+async function trySyncReplayChapters(
+  videoUrl: string | null,
+  chapters: VimeoChapterInput[],
+  context: string,
+) {
+  if (parseBunnyVideoUrl(videoUrl)) {
+    try {
+      const { bunny, videoId } = requireConfiguredBunnyReference(videoUrl!);
+      const count = await bunny.syncChapters(videoId, chapters);
+      return { videoChaptersSynced: true, videoChapterCount: count };
+    } catch (error) {
+      return { videoChaptersSynced: false, videoChapterSyncMessage: error instanceof Error ? error.message : "Bunny chapter sync failed." };
+    }
+  }
+  const vimeoId = videoUrl ? extractVimeoVideoId(videoUrl) : null;
+  if (!vimeoId) return { videoChaptersSynced: true };
+  return trySyncVimeoChapters(vimeoId, chapters, context);
 }
 
 async function mapWithConcurrency<T, R>(
@@ -392,6 +414,11 @@ export async function registerRoutes(
   );
 
   registerExtensionAuthRoutes(app, requireAuth);
+  registerBunnyRoutes(app, {
+    requireAdmin,
+    getReplay: (id) => storage.getTrainingReplay(id),
+    getPublishedReplay: (slug) => storage.getPublishedTrainingReplayBySlug(slug),
+  });
 
   // -------------------
   // AUTH ROUTES
@@ -14392,6 +14419,13 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       const parsed = replayUpdateSchema.safeParse(req.body);
       if (!parsed.success) return replayValidationError(res, parsed.error);
       const data = parsed.data;
+      const current = await storage.getTrainingReplay(req.params.id);
+      if (!current) return res.status(404).json({ message: "Not found" });
+      if (data.videoUrl && data.videoUrl !== current.videoUrl && parseBunnyVideoUrl(data.videoUrl)) {
+        const { bunny, videoId } = requireConfiguredBunnyReference(data.videoUrl);
+        const video = await bunny.rawVideo(videoId);
+        if (video.status !== 4) return res.status(409).json({ message: "Wait until Bunny finishes processing the video before selecting it." });
+      }
       const replay = await storage.updateTrainingReplay(req.params.id, {
         ...data,
       });
@@ -14524,21 +14558,29 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     let transcriptionHeartbeat: ReturnType<typeof setInterval> | null = null;
     try {
       const replay = await storage.getTrainingReplay(req.params.id);
+      const bunnyReference = parseBunnyVideoUrl(replay?.videoUrl);
       const videoId = replay?.videoUrl ? extractVimeoVideoId(replay.videoUrl) : null;
-      if (!replay || !videoId) {
-        return res.status(400).json({ message: "Add a Vimeo video to this replay first." });
+      if (!replay || (!videoId && !bunnyReference)) {
+        return res.status(400).json({ message: "Add a Bunny video to this replay first." });
       }
+      const providerName = bunnyReference ? "Bunny" : "Vimeo";
       progressStream = startTranscriptProgressStream(res);
-      progressStream.progress(2, "Preparing Vimeo video");
-      const [download, durationMinutes, thumbnailUrl] = await Promise.all([
-        getVimeoVideoDownload(videoId),
-        getVimeoVideoDurationMinutes(videoId),
-        getVimeoVideoThumbnail(videoId),
-      ]);
+      progressStream.progress(2, `Preparing ${providerName} video`);
+      const source = bunnyReference
+        ? await requireConfiguredBunnyReference(replay.videoUrl!).bunny.transcriptSource(bunnyReference.videoId)
+        : await (async () => {
+          const [download, durationMinutes, thumbnailUrl] = await Promise.all([
+            getVimeoVideoDownload(videoId!),
+            getVimeoVideoDurationMinutes(videoId!),
+            getVimeoVideoThumbnail(videoId!),
+          ]);
+          return { link: download.link, durationMinutes, thumbnailUrl };
+        })();
+      const { durationMinutes, thumbnailUrl } = source;
       progressStream.progress(8, "Extracting audio");
-      const prefix = `vimeo-transcript-${replay.id}-${crypto.randomBytes(6).toString("hex")}`;
+      const prefix = `replay-transcript-${replay.id}-${crypto.randomBytes(6).toString("hex")}`;
       const extracted = await extractRemoteAudioSegments(
-        download.link,
+        source.link,
         UPLOADS_DIR,
         prefix,
         600,
@@ -14547,7 +14589,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       );
       temporaryFiles.push(...(extracted.segmentPaths ?? []));
       if (!extracted.success || !extracted.segmentPaths?.length) {
-        throw new Error(extracted.error || "Could not extract the Vimeo video's audio.");
+        throw new Error(extracted.error || `Could not extract the ${providerName} video's audio.`);
       }
       progressStream.progress(25, "Transcribing video");
 
@@ -14582,7 +14624,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       );
       const transcriptCues = segmentTranscripts.flatMap((segment) => segment.cues);
       const transcriptLanguage = segmentTranscripts.find((segment) => segment.language)?.language || "";
-      if (!transcriptText) throw new Error("No speech was found in the Vimeo video.");
+      if (!transcriptText) throw new Error("No speech was found in the video.");
       progressStream.progress(88, "Creating replay details and chapters");
       const existingTags = await storage.getTrainingReplayTagVocabulary();
       const [generatedMetadata, transcriptChapters] = await Promise.all([
@@ -14591,10 +14633,13 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       ]);
       const generatedAt = new Date();
       progressStream.progress(95, "Saving transcript and chapters");
+      if ((await storage.getTrainingReplay(replay.id))?.videoUrl !== replay.videoUrl) {
+        throw new Error("The replay video changed during transcription. Create a transcript for the new video instead.");
+      }
       const saved = await storage.saveTrainingReplayTranscript(replay.id, {
         transcriptText,
         transcriptLanguage: transcriptLanguage || null,
-        transcriptSource: "Fresh transcription from Vimeo video",
+        transcriptSource: `Fresh transcription from ${providerName} video`,
         transcriptUpdatedAt: new Date(),
         transcriptCues,
         transcriptChapters,
@@ -14604,12 +14649,12 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         tags: generatedMetadata.tags,
         thumbnailUrl: thumbnailUrl || replay.thumbnailUrl || null,
       });
-      progressStream.progress(98, "Syncing chapters to Vimeo");
-      const vimeoSync = await trySyncVimeoChapters(videoId, transcriptChapters, `replay ${replay.id} fresh transcript`);
-      progressStream.complete({ ...saved, ...vimeoSync });
+      progressStream.progress(98, `Syncing chapters to ${providerName}`);
+      const chapterSync = await trySyncReplayChapters(replay.videoUrl, transcriptChapters, `replay ${replay.id} fresh transcript`);
+      progressStream.complete({ ...saved, ...chapterSync });
     } catch (error) {
-      console.error("[replay fresh Vimeo transcription]", error);
-      const message = error instanceof Error ? error.message : "Could not create a fresh transcript from the Vimeo video.";
+      console.error("[replay fresh transcription]", error instanceof Error ? error.message : "Transcription failed");
+      const message = error instanceof Error ? error.message : "Could not create a fresh transcript from the video.";
       if (progressStream) progressStream.fail(message);
       else res.status(502).json({ message });
     } finally {
@@ -14618,7 +14663,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         try {
           if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
         } catch (error) {
-          console.warn("[replay fresh Vimeo transcription] cleanup failed:", error);
+          console.warn("[replay fresh transcription] cleanup failed:", error);
         }
       }
     }
@@ -14639,15 +14684,12 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     try {
       const replay = await storage.getTrainingReplay(req.params.id);
       if (!replay) return res.status(404).json({ message: "Not found" });
-      const videoId = replay.videoUrl ? extractVimeoVideoId(replay.videoUrl) : null;
       const saved = await storage.saveTrainingReplayTranscript(req.params.id, {
         transcriptText: null, transcriptLanguage: null, transcriptSource: null, transcriptUpdatedAt: null,
         transcriptCues: null, transcriptChapters: null, transcriptChaptersGeneratedAt: null,
       });
-      const vimeoSync = videoId
-        ? await trySyncVimeoChapters(videoId, [], `replay ${replay.id} transcript removal`)
-        : { vimeoChaptersSynced: true, vimeoChapterCount: 0 };
-      res.json({ ...saved, ...vimeoSync });
+      const chapterSync = await trySyncReplayChapters(replay.videoUrl, [], `replay ${replay.id} transcript removal`);
+      res.json({ ...saved, ...chapterSync });
     } catch { res.status(500).json({ message: "Failed to remove transcript." }); }
   });
   app.get("/api/admin/training-replays/:id/transcript/download", requireAdmin, async (req, res) => {
@@ -14661,11 +14703,11 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
   app.post("/api/admin/training-replays/:id/transcript-chapters", requireAdmin, async (req, res) => {
     try {
       const replay = await storage.getTrainingReplay(req.params.id);
-      if (!replay?.transcriptText) return res.status(400).json({ message: "Import a Vimeo transcript before creating chapters." });
+      if (!replay?.transcriptText) return res.status(400).json({ message: "Create a transcript before creating chapters." });
       const videoId = replay.videoUrl ? extractVimeoVideoId(replay.videoUrl) : null;
-      if (!videoId) return res.status(400).json({ message: "Chapters are currently available for Vimeo replays only." });
       let cues = Array.isArray(replay.transcriptCues) ? replay.transcriptCues : [];
       if (cues.length < 2) {
+        if (!videoId) return res.status(400).json({ message: "Create a fresh transcript with timestamps before generating chapters." });
         const tracks = await listVimeoTextTracks(videoId);
         const track = tracks.find((item) => item.language === replay.transcriptLanguage) ?? tracks[0];
         if (!track) return res.status(400).json({ message: "Vimeo has no caption track available." });
@@ -14677,10 +14719,10 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         transcriptChapters: chapters,
         transcriptChaptersGeneratedAt: new Date(),
       });
-      const vimeoSync = await trySyncVimeoChapters(videoId, chapters, `replay ${replay.id} chapter regeneration`);
-      res.json({ ...saved, ...vimeoSync });
+      const chapterSync = await trySyncReplayChapters(replay.videoUrl, chapters, `replay ${replay.id} chapter regeneration`);
+      res.json({ ...saved, ...chapterSync });
     } catch (error) {
-      console.error("[replay Vimeo chapters]", error);
+      console.error("[replay chapters]", error);
       res.status(502).json({ message: error instanceof Error ? error.message : "Could not create transcript chapters." });
     }
   });
@@ -14702,11 +14744,8 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       const saved = await storage.saveTrainingReplayTranscript(replay.id, {
         transcriptChapters: updatedChapters,
       });
-      const videoId = replay.videoUrl ? extractVimeoVideoId(replay.videoUrl) : null;
-      const vimeoSync = videoId
-        ? await trySyncVimeoChapters(videoId, updatedChapters, `replay ${replay.id} chapter title update`)
-        : { vimeoChaptersSynced: false, vimeoChapterSyncMessage: "This replay does not have a valid Vimeo video." };
-      res.json({ ...saved, ...vimeoSync });
+      const chapterSync = await trySyncReplayChapters(replay.videoUrl, updatedChapters, `replay ${replay.id} chapter title update`);
+      res.json({ ...saved, ...chapterSync });
     } catch (error) {
       console.error("[replay chapter titles]", error);
       res.status(500).json({ message: "Could not save chapter titles." });

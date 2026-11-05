@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BunnyVideoPicker } from "@/components/bunny-video-picker";
+import { BunnyVideoPlayer } from "@/components/bunny-video-player";
+import { parseBunnyVideoUrl } from "@shared/bunny-video";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Download, ExternalLink, Eye, EyeOff, Film, Folder, Link as LinkIcon, Loader2, Pencil, Plus, RefreshCw, Save, Trash2, Tag } from "lucide-react";
@@ -23,7 +26,7 @@ import { useToast } from "@/hooks/use-toast";
 type Resource = { id: string; name: string; url: string; subtitle: string | null; kind: "link" | "pdf" };
 type ReplayChapter = { startSeconds: number; title: string };
 type ReplayCategory = { id: string; name: string; replayCount: number };
-type Replay = { id: string; title: string; description: string | null; category: string | null; tags: string[]; durationMinutes: number | null; videoUrl: string | null; content: string | null; status: "draft" | "published"; resources: Resource[]; transcriptText: string | null; transcriptLanguage: string | null; transcriptSource: string | null; transcriptUpdatedAt: string | null; transcriptChapters: ReplayChapter[] | null; transcriptChaptersGeneratedAt: string | null; transcriptProcessingStatus: "idle" | "queued" | "processing" | "complete" | "failed"; transcriptProcessingError: string | null; vimeoChaptersSynced?: boolean; vimeoChapterCount?: number; vimeoChapterSyncMessage?: string };
+type Replay = { id: string; title: string; description: string | null; category: string | null; tags: string[]; durationMinutes: number | null; videoUrl: string | null; thumbnailUrl: string | null; content: string | null; status: "draft" | "published"; resources: Resource[]; transcriptText: string | null; transcriptLanguage: string | null; transcriptSource: string | null; transcriptUpdatedAt: string | null; transcriptChapters: ReplayChapter[] | null; transcriptChaptersGeneratedAt: string | null; transcriptProcessingStatus: "idle" | "queued" | "processing" | "complete" | "failed"; transcriptProcessingError: string | null; vimeoChaptersSynced?: boolean; vimeoChapterCount?: number; vimeoChapterSyncMessage?: string };
 type VimeoFolder = { id: string; name: string; parentId?: string; path: string[] };
 type VimeoVideo = { id: string; name: string; url: string; thumbnailUrl?: string; durationMinutes?: number };
 type VimeoVideoPage = { videos: VimeoVideo[]; hasMore: boolean };
@@ -90,8 +93,9 @@ function academyFolders(folders: VimeoFolder[]) {
   return folders.filter((folder) => permitted.has(folder.id));
 }
 
-function detectVideoProvider(url: string): "youtube" | "vimeo" | "other" | null {
+function detectVideoProvider(url: string): "youtube" | "vimeo" | "bunny" | "other" | null {
   if (!url) return null;
+  if (parseBunnyVideoUrl(url)) return "bunny";
   if (url.includes("youtube.com") || url.includes("youtu.be")) return "youtube";
   if (url.includes("vimeo.com")) return "vimeo";
   if (url.startsWith("http")) return "other";
@@ -99,6 +103,8 @@ function detectVideoProvider(url: string): "youtube" | "vimeo" | "other" | null 
 }
 
 function VideoPreview({ url }: { url: string }) {
+  const bunny = parseBunnyVideoUrl(url);
+  if (bunny) return <div className="mt-3"><BunnyVideoPlayer playbackEndpoint={`/api/admin/bunny/videos/${bunny.videoId}/playback`} title="Video preview" /></div>;
   const provider = detectVideoProvider(url);
   let embedUrl: string | null = null;
   if (provider === "youtube") {
@@ -130,6 +136,11 @@ export default function AdminTrainingReplayEditorPage() {
     successTitle: string,
     successDescription: string,
   ) => {
+    const generic = updated as Replay & { videoChaptersSynced?: boolean; videoChapterSyncMessage?: string };
+    if (generic.videoChaptersSynced === false) {
+      toast({ title: "Saved, but video chapters didn’t sync", description: generic.videoChapterSyncMessage || "Retry the chapter update.", variant: "destructive" });
+      return;
+    }
     if (updated.vimeoChaptersSynced === false) {
       toast({
         title: "Saved, but Vimeo chapters didn’t sync",
@@ -138,7 +149,7 @@ export default function AdminTrainingReplayEditorPage() {
       });
       return;
     }
-    toast({ title: successTitle, description: successDescription });
+    toast({ title: successTitle, description: successDescription.replaceAll("Vimeo", "video") });
   };
   const [form, setForm] = useState<Form | null>(null);
   const [, setSaveVersion] = useState(0);
@@ -691,23 +702,16 @@ export default function AdminTrainingReplayEditorPage() {
              className="min-w-0 flex-1"
              value={form.videoUrl || ""}
              onChange={(event) => change("videoUrl", event.target.value)}
-             placeholder="https://youtube.com/watch… or https://vimeo.com/…"
+             placeholder="Choose or upload a Bunny video, or paste a video URL"
            />
-           <Button
-             type="button"
-             variant="outline"
-             className="shrink-0 gap-1.5"
-             onClick={() => {
-               setVimeoFolderFilter("");
-               setVimeoPickerOpen(true);
-             }}
-           >
-             <Film className="h-4 w-4 text-blue-500" />
-             Choose Vimeo
-           </Button>
+           <BunnyVideoPicker key={replayId} replayId={replayId!} onSelect={(video) => {
+             change("videoUrl", video.url);
+             change("thumbnailUrl", video.thumbnailUrl);
+             change("durationMinutes", video.durationMinutes);
+           }} />
          </div>
          <VideoPreview url={form.videoUrl || ""} />
-         {videoProvider === "vimeo" && (
+         {(videoProvider === "vimeo" || videoProvider === "bunny") && (
            <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
               {(form.transcriptProcessingStatus === "queued" || form.transcriptProcessingStatus === "processing") && (
                 <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-blue-900 dark:border-blue-800 dark:bg-blue-950/30 dark:text-blue-100">
@@ -738,7 +742,7 @@ export default function AdminTrainingReplayEditorPage() {
                  <p className="text-xs text-muted-foreground">
                    {form.transcriptText
                      ? `Imported from ${form.transcriptSource || "Vimeo"}${form.transcriptLanguage ? ` · ${form.transcriptLanguage}` : ""}`
-                     : "Import captions already available for this Vimeo video."}
+                     : videoProvider === "bunny" ? "Create a transcript, replay details, and clickable chapters from your Bunny video." : "Import captions already available for this existing Vimeo video."}
                  </p>
                </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -759,14 +763,14 @@ export default function AdminTrainingReplayEditorPage() {
                        ? `Transcribing video · ${freshTranscriptProgress?.percentage ?? 0}%`
                        : "Create fresh transcript"}
                   </Button>
-                 <Button
+                 {videoProvider === "vimeo" && <Button
                    type="button"
                    size="sm"
                    variant={form.transcriptText ? "outline" : "default"}
                    onClick={() => setShowTranscriptTracks((shown) => !shown)}
                  >
                     Import Vimeo captions
-                 </Button>
+                 </Button>}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {form.transcriptText && (
@@ -802,7 +806,7 @@ export default function AdminTrainingReplayEditorPage() {
                  onRegenerateChapters={() => generateTranscriptChapters.mutate()}
                  isRegeneratingChapters={generateTranscriptChapters.isPending}
                />
-             {showTranscriptTracks && (
+             {showTranscriptTracks && videoProvider === "vimeo" && (
                <div className="border-t pt-3">
                  {tracksQuery.isLoading ? (
                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -1157,7 +1161,7 @@ export default function AdminTrainingReplayEditorPage() {
         <AlertDialogHeader>
           <AlertDialogTitle>Remove transcript?</AlertDialogTitle>
           <AlertDialogDescription>
-            This will remove the transcript, timestamped cues, and generated chapters from this replay. You can import the Vimeo transcript again later.
+            This will remove the transcript, timestamped cues, and generated chapters from this replay. You can create a fresh transcript again later.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

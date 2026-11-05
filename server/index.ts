@@ -109,6 +109,7 @@ export function log(message: string, source = "express") {
 }
 
 const SENSITIVE_LOG_PATHS = [
+  "/api/admin/bunny/",
   "/api/calendar/",
   "/api/mcp/",
   "/api/inbox-analyzer/",
@@ -121,7 +122,8 @@ app.use((req, res, next) => {
   const path = req.path;
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
 
-  const isSensitivePath = SENSITIVE_LOG_PATHS.some((p) => path.startsWith(p));
+  const isSensitivePath = SENSITIVE_LOG_PATHS.some((p) => path.startsWith(p))
+    || /\/bunny-(?:upload|playback)(?:\/|$)/.test(path);
 
   const originalResJson = res.json;
   res.json = function (bodyJson, ...args) {
