@@ -100,6 +100,7 @@ test("transcription uses Bunny play-data HLS/original URLs without Vimeo", async
   assert.match(source.link, /playlist\.m3u8/);
   assert.equal(source.durationMinutes, 181 / 60);
   assert.equal(source.thumbnailUrl, rawVideo.thumbnailUrl);
+  assert.equal(source.referer, bunnyEmbedUrl("12345", VIDEO));
 });
 
 test("transcription rejects unfinished and DRM-protected videos", async () => {

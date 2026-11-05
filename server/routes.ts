@@ -14586,6 +14586,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         600,
         durationMinutes ? durationMinutes * 60 : undefined,
         (fraction) => progressStream?.progress(8 + fraction * 17, "Extracting audio"),
+        "referer" in source ? source.referer : undefined,
       );
       temporaryFiles.push(...(extracted.segmentPaths ?? []));
       if (!extracted.success || !extracted.segmentPaths?.length) {

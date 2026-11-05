@@ -114,7 +114,12 @@ export class BunnyStream {
     if (data.enableDRM) throw new BunnyError("Transcription cannot read a DRM-protected Bunny video. Use a non-DRM training library.", 409);
     const link = data.originalUrl || data.videoPlaylistUrl;
     if (!link || new URL(link).protocol !== "https:") throw new BunnyError("Bunny did not provide a playable source for transcription. Check the library's playback settings.");
-    return { link, durationMinutes: video.length / 60, thumbnailUrl: video.thumbnailUrl || data.thumbnailUrl || null };
+    return {
+      link, durationMinutes: video.length / 60,
+      thumbnailUrl: video.thumbnailUrl || data.thumbnailUrl || null,
+      // Bunny's Block Direct URL File Access rejects server requests without a referrer.
+      referer: bunnyEmbedUrl(this.libraryId, videoId),
+    };
   }
 
   private signClaim(encoded: string) {

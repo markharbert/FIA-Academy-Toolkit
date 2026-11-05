@@ -544,11 +544,13 @@ export async function extractRemoteAudioSegments(
   segmentDurationSeconds = 1200,
   sourceDurationSeconds?: number,
   onProgress?: (progress: number) => void,
+  referer?: string,
 ): Promise<AudioSegmentsResult> {
   const outputPattern = path.join(uploadsDir, `${outputPrefix}-%03d.mp3`);
   console.log(`[FFmpeg] Extracting remote video audio in ${segmentDurationSeconds}s segments...`);
   return new Promise((resolve) => {
     const ffmpeg = spawn("ffmpeg", [
+      ...(referer ? ["-referer", referer] : []),
       "-i", videoUrl,
       "-vn",
       "-map", "0:a:0",
