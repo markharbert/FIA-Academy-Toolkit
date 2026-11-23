@@ -14,3 +14,9 @@ The v2 migration requires new domain and traffic permissions, and Google no long
 **Why:** Google's v2 discovery schema and migration documentation describe new scopes and metric queries without the legacy rating fields. Treating missing ratings as current values would mislead members.
 
 **How to apply:** Ask existing connections to grant the updated permissions, keep reconnect separate from destructive disconnect, retain historical ratings with clear labels, and distinguish unavailable metrics from zero.
+
+Safe error handling must retain structured diagnostic identifiers, not just a generic error code.
+
+**Why:** After a production reconnect, logging only `SYNC_UNAVAILABLE` concealed the new failure and made it impossible to distinguish an invalid query from a Google service failure without another publish.
+
+**How to apply:** Keep HTTP status, Google status/reason identifiers, schema field paths, and the failing API stage. Never log full Google request/error objects, OAuth headers, tokens, or raw provider messages.

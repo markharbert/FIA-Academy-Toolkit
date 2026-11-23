@@ -8502,12 +8502,13 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
         if (result.partial) return res.redirect("/email-tools/sender-reputation?sync_error=PARTIAL_SYNC");
       } catch (syncErr) {
         const failure = postmasterFailure(syncErr);
-        console.error("[Postmaster] Initial sync failed:", failure.code);
+        console.error("[Postmaster] Initial sync failed:", failure.code, failure.diagnostic);
         return res.redirect(`/email-tools/sender-reputation?sync_error=${failure.code}${failure.needsReconnect ? "&reconnect=1" : ""}`);
       }
       res.redirect("/email-tools/sender-reputation");
     } catch (err) {
-      console.error("[Postmaster] OAuth callback error:", postmasterFailure(err).code);
+      const failure = postmasterFailure(err);
+      console.error("[Postmaster] OAuth callback error:", failure.code, failure.diagnostic);
       res.redirect("/email-tools/sender-reputation?error=oauth_failed");
     }
   });
@@ -8518,7 +8519,7 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
       res.json(await syncPostmasterConnection(userId, storage));
     } catch (err: any) {
       const failure = postmasterFailure(err);
-      console.error("[Postmaster] Sync failed:", failure.code);
+      console.error("[Postmaster] Sync failed:", failure.code, failure.diagnostic);
       res.status(failure.status).json(failure);
     }
   });

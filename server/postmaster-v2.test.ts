@@ -12,6 +12,30 @@ const error403 = (reason?: string) => ({
 });
 const stats = (value = .01) => normalizePostmasterV2([metricRow("spamRate", { doubleValue: value })]);
 
+test("diagnostics identify Google request rejection without exposing raw provider data", () => {
+  const failure = postmasterFailure({
+    response: { status: 400, data: { error: {
+      status: "INVALID_ARGUMENT", message: "secret-message",
+      details: [{ reason: "INVALID_ARGUMENT", metadata: { token: "secret-token" },
+        fieldViolations: [{ field: "metricDefinitions[2].filter", description: "secret-description" }, { field: "secret-field" }] }],
+    } } },
+    config: { headers: { authorization: "secret-authorization" } },
+  });
+  assert.equal(failure.code, "QUERY_REJECTED");
+  assert.equal(failure.needsReconnect, false);
+  assert.equal(failure.diagnostic?.httpStatus, 400);
+  assert.equal(failure.diagnostic?.googleStatus, "INVALID_ARGUMENT");
+  assert.deepEqual(failure.diagnostic?.fields, ["metricDefinitions[2].filter"]);
+  assert.ok(!JSON.stringify(failure).includes("secret-"));
+});
+
+test("failure diagnostics preserve the failing API stage", async () => {
+  await assert.rejects(fetchPostmasterV2(async () => {
+    throw { response: { status: 500, data: { error: { status: "INTERNAL" } } } };
+  }), (error: any) => error.failure.code === "GOOGLE_UNAVAILABLE"
+    && error.failure.diagnostic.stage === "domains" && error.failure.diagnostic.httpStatus === 500);
+});
+
 test("v2 scopes request domain listing and read-only traffic metrics, not retired scope", () => {
   assert.ok(POSTMASTER_V2_SCOPES.includes("https://www.googleapis.com/auth/postmaster.domain"));
   assert.ok(POSTMASTER_V2_SCOPES.includes("https://www.googleapis.com/auth/postmaster.traffic.readonly"));

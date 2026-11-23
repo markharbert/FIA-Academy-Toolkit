@@ -7,7 +7,14 @@ export const POSTMASTER_V2_SCOPES = [
   "email",
 ];
 
-export type PostmasterFailure = { code: string; message: string; status: number; needsReconnect: boolean };
+type PostmasterDiagnostic = {
+  httpStatus: number;
+  googleStatus?: string;
+  reasons: string[];
+  fields: string[];
+  stage?: "domains" | "statistics" | "feedback";
+};
+export type PostmasterFailure = { code: string; message: string; status: number; needsReconnect: boolean; diagnostic?: PostmasterDiagnostic };
 export class PostmasterSyncError extends Error {
   constructor(public failure: PostmasterFailure) { super(failure.message); }
 }
@@ -18,12 +25,26 @@ export function postmasterFailure(error: unknown): PostmasterFailure {
   const e = error as any;
   const status = Number(e?.response?.status || e?.status || e?.code) || 502;
   const body = e?.response?.data?.error;
+  // Deliberately exclude provider messages, request objects, metadata and headers:
+  // those can contain credentials or member data. Only schema identifiers escape.
+  const identifier = (value: unknown) => typeof value === "string" && /^[A-Z][A-Z_]{0,79}$/.test(value) ? value : undefined;
+  const diagnostic: PostmasterDiagnostic = {
+    httpStatus: status,
+    googleStatus: identifier(body?.status),
+    reasons: (Array.isArray(body?.details) ? body.details : [])
+      .map((d: any) => identifier(d?.reason)).filter((s: unknown): s is string => !!s),
+    fields: (Array.isArray(body?.details) ? body.details : []).flatMap((d: any) =>
+      Array.isArray(d?.fieldViolations) ? d.fieldViolations : [])
+      .map((v: any) => v?.field)
+      .filter((field: unknown): field is string => typeof field === "string"
+        && /^(metric_definitions|metricDefinitions|time_query|timeQuery|page_size|pageSize|page_token|pageToken|aggregation_granularity|aggregationGranularity)(\.[a-zA-Z_]+|\[\d+\])*$/.test(field)),
+  };
   const text = [e?.message, typeof body === "string" ? body : body?.message].filter(Boolean).join(" ").toLowerCase();
   const reasons = [
     ...(Array.isArray(body?.details) ? body.details.map((d: any) => d.reason) : []),
     ...(Array.isArray(body?.errors) ? body.errors.map((d: any) => d.reason) : []),
   ].filter(Boolean).join(" ").toUpperCase();
-  const fail = (code: string, message: string, http = 502, needsReconnect = false) => ({ code, message, status: http, needsReconnect });
+  const fail = (code: string, message: string, http = 502, needsReconnect = false): PostmasterFailure => ({ code, message, status: http, needsReconnect, diagnostic });
   if (text.includes("no longer supported") || text.includes("deprecated")) {
     return fail("API_RETIRED", "Google no longer supports this Postmaster API version. The integration needs an update.");
   }
@@ -41,6 +62,8 @@ export function postmasterFailure(error: unknown): PostmasterFailure {
   }
   if (status === 403) return fail("DOMAIN_ACCESS_DENIED", "Google denied Postmaster access. Check that the connected Google account has access to the domain in Postmaster Tools. Your saved history has not been cleared.", 403);
   if (status === 404) return fail("DOMAIN_NOT_FOUND", "Google could not find this Postmaster domain. Verify its registration and access in Google Postmaster Tools.", 404);
+  if (status === 400) return fail("QUERY_REJECTED", "Google rejected the Postmaster data request (HTTP 400). Reconnecting will not fix this request error. Your saved history has been kept.", 502);
+  if (status >= 500 && status <= 599 && e?.response) return fail("GOOGLE_UNAVAILABLE", `Google Postmaster returned a service error (HTTP ${status}). Your saved history has been kept. Please try again shortly.`, 502);
   return fail("SYNC_UNAVAILABLE", "Could not refresh data from Google Postmaster. Please try again shortly. Your saved history has not been cleared.");
 }
 
@@ -170,6 +193,9 @@ export async function fetchPostmasterV2(request: PostmasterRequest, now = new Da
     const { data } = await request<{ domains?: Array<{ name?: string }>; nextPageToken?: string }>({
       url: `${ROOT}/domains`, method: "GET", timeout: 30_000,
       params: { pageSize: 200, ...(next ? { pageToken: next } : {}) },
+    }).catch((error) => {
+      const failure = postmasterFailure(error);
+      throw new PostmasterSyncError({ ...failure, diagnostic: { ...failure.diagnostic!, stage: "domains" } });
     });
     for (const domain of data.domains || []) if (domain.name && /^domains\/[^/]+$/.test(domain.name)) domainNames.add(domain.name);
     next = data.nextPageToken || undefined;
@@ -192,6 +218,9 @@ export async function fetchPostmasterV2(request: PostmasterRequest, now = new Da
           timeQuery: { dateRanges: { dateRanges: [{ start: date(start), end: date(now) }] } },
           pageSize: 200, ...(pageToken ? { pageToken } : {}),
         },
+      }).catch((error) => {
+        const failure = postmasterFailure(error);
+        throw new PostmasterSyncError({ ...failure, diagnostic: { ...failure.diagnostic!, stage: definitions === POSTMASTER_METRICS ? "statistics" : "feedback" } });
       });
       rows.push(...(data.domainStats || []));
       pageToken = data.nextPageToken || undefined;
