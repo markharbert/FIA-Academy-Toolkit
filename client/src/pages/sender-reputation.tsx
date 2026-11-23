@@ -75,6 +75,7 @@ type StatusResponse = {
   connectedEmail?: string;
   lastSyncedAt?: string | null;
   domains: PostmasterDomainData[];
+  reputationRatingsHistorical?: boolean;
 };
 
 // ── Constants ──────────────────────────────────────────────────────────────────
@@ -145,6 +146,9 @@ const ERROR_TYPE_LABELS: Record<string, string> = {
   IP_IN_RBL: "IP in RBL blocklist",
   DOMAIN_IN_RBL: "Domain in RBL blocklist",
   BAD_PTR_RECORD: "Bad PTR record",
+  IP_IN_RBLS: "Sending IP appears on a blocklist",
+  STAMP_POLICY_ERROR: "Google policy rejection",
+  ANOMALOUS_TRAFFIC_PATTERN: "Unusual sending traffic",
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -2199,7 +2203,15 @@ export default function SenderReputationPage() {
     setDefaultDomain(domain);
     toast({ title: `"${domain}" set as your default domain` });
   }
-  const [needsReconnect, setNeedsReconnect] = useState(false);
+  const callbackParams = new URLSearchParams(window.location.search);
+  const [needsReconnect, setNeedsReconnect] = useState(callbackParams.get("reconnect") === "1");
+  const [syncError, setSyncError] = useState(() => {
+    const code = callbackParams.get("sync_error");
+    if (code === "PARTIAL_SYNC") return "Google connected, but some domains could not be refreshed. Saved history has been kept. Try Refresh for details.";
+    if (code) return "Google connected, but the first data refresh failed. Saved history has been kept. Try Refresh for details.";
+    if (callbackParams.get("error")) return "Google authorization was not completed. Try connecting again from this page.";
+    return "";
+  });
 
   const { data: status, isLoading } = useQuery<StatusResponse>({
     queryKey: ["/api/sender-reputation/status"],
@@ -2207,11 +2219,16 @@ export default function SenderReputationPage() {
   });
 
   const syncMutation = useMutation({
-    mutationFn: () => apiRequest("POST", "/api/sender-reputation/sync"),
-    onSuccess: () => {
+    mutationFn: async () => (await apiRequest("POST", "/api/sender-reputation/sync")).json(),
+    onSuccess: (result: { partial?: boolean; warnings?: Array<{ domainName: string; message: string }> }) => {
       setNeedsReconnect(false);
+      const message = result.partial
+        ? result.warnings?.map((warning) => `${warning.domainName}: ${warning.message}`).join(" ") || "Some domains could not be refreshed. Their saved history was kept."
+        : "";
+      setSyncError(message);
       queryClient.invalidateQueries({ queryKey: ["/api/sender-reputation/status"] });
-      toast({ title: "Data refreshed from Google Postmaster" });
+      window.history.replaceState({}, "", window.location.pathname);
+      toast({ title: result.partial ? "Some domains refreshed" : "Data refreshed from Google Postmaster", ...(message ? { description: message, variant: "destructive" as const } : {}) });
     },
     onError: (err: any) => {
       let body: any = {};
@@ -2220,12 +2237,14 @@ export default function SenderReputationPage() {
         const jsonStart = msg.indexOf("{");
         if (jsonStart !== -1) body = JSON.parse(msg.slice(jsonStart));
       } catch {}
+      setSyncError(body?.message || "Could not fetch data from Google. Your saved history has been kept. Please try again.");
       if (body?.needsReconnect) {
         setNeedsReconnect(true);
       } else {
+        setNeedsReconnect(false);
         toast({
           title: "Refresh failed",
-          description: "Could not fetch data from Google. Try disconnecting and reconnecting.",
+          description: body?.message || "Could not fetch data from Google. Your saved history has been kept. Please try again.",
           variant: "destructive",
         });
       }
@@ -2360,24 +2379,32 @@ export default function SenderReputationPage() {
         ) : (
           /* ── Connected ─────────────────────────────────────────────────── */
           <div className="space-y-6">
+            {status.reputationRatingsHistorical && (
+              <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 text-sm text-blue-900 dark:text-blue-100" data-testid="postmaster-api-update">
+                <p className="font-semibold">Updated Google Postmaster connection</p>
+                <p className="mt-1">Google’s current API provides spam rates, authentication, encryption, delivery errors, and feedback-loop metrics. It no longer provides domain/IP reputation ratings; any saved ratings shown here are historical, not current scores.</p>
+              </div>
+            )}
+            {syncError && !needsReconnect && (
+              <div role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-100">{syncError}</div>
+            )}
             {needsReconnect && (
               <div className="flex items-start gap-3 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30" data-testid="alert-needs-reconnect">
                 <AlertTriangle className="h-5 w-5 text-amber-500 flex-shrink-0 mt-0.5" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-amber-700 dark:text-amber-400">Google permission needs to be refreshed</p>
                   <p className="text-xs text-amber-700/80 dark:text-amber-400/80 mt-0.5 leading-relaxed">
-                    Your Google account is connected, but the Postmaster Tools permission is missing or expired. This usually happens when you connected Google for login before Postmaster was added. Disconnect and reconnect to fix it — it only takes a few seconds.
+                    {syncError || "Google’s updated Postmaster API needs new permissions. Reconnect and approve domain access and email traffic metrics. Your saved domains and history will be kept. The Toolkit only reads your Postmaster data."}
                   </p>
                   <div className="flex items-center gap-2 mt-3">
                     <Button
                       size="sm"
                       className="bg-amber-500 hover:bg-amber-600 text-white border-0"
-                      onClick={() => disconnectMutation.mutate()}
-                      disabled={disconnectMutation.isPending}
+                      onClick={() => { window.location.href = "/api/sender-reputation/connect"; }}
                       data-testid="button-reconnect-postmaster"
                     >
-                      {disconnectMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <PlugZap className="h-3.5 w-3.5 mr-1.5" />}
-                      Disconnect & Reconnect
+                      <PlugZap className="h-3.5 w-3.5 mr-1.5" />
+                      Reconnect Google
                     </Button>
                   </div>
                 </div>

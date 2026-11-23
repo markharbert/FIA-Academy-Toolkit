@@ -109,6 +109,7 @@ export function log(message: string, source = "express") {
 }
 
 const SENSITIVE_LOG_PATHS = [
+  "/api/sender-reputation/",
   "/api/admin/bunny/",
   "/api/calendar/",
   "/api/mcp/",

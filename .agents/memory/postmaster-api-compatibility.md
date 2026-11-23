@@ -8,3 +8,9 @@ Google retired the Postmaster Tools API version used by the legacy integration. 
 **Why:** Production logs on 2026-11-13 explicitly reported "This version of the Postmaster Tools API is no longer supported." Google's official migration guide replaces trafficStats listing with domainStats queries. Reconnecting Google alone does not repair an unsupported API.
 
 **How to apply:** Consult Google's current Postmaster migration documentation before changing the provider integration. Preserve cached history on fetch errors and distinguish retired API, disabled service, domain access, and OAuth scope errors; HTTP 403 alone does not establish missing consent.
+
+The v2 migration requires new domain and traffic permissions, and Google no longer exposes the old domain/IP reputation ratings. Existing authorization alone cannot be assumed sufficient.
+
+**Why:** Google's v2 discovery schema and migration documentation describe new scopes and metric queries without the legacy rating fields. Treating missing ratings as current values would mislead members.
+
+**How to apply:** Ask existing connections to grant the updated permissions, keep reconnect separate from destructive disconnect, retain historical ratings with clear labels, and distinguish unavailable metrics from zero.

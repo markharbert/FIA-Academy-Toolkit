@@ -34,7 +34,9 @@ import { generateSessionPdfBuffer } from "./pdf";
 import { ObjectStorageService } from "./replit_integrations/object_storage";
 import { isValidYouTubeUrl, extractYouTubeVideoId, downloadYouTubeAudio } from "./youtube";
 import { getGmailAuthUrl, exchangeGmailCode, checkGmailPlacement, type PlacementResult } from "./gmailOAuth";
-import { getPostmasterAuthUrl, exchangePostmasterCode, fetchPostmasterData } from "./postmaster";
+import { getPostmasterAuthUrl, exchangePostmasterCode } from "./postmaster";
+import { postmasterFailure } from "./postmaster-v2";
+import { syncPostmasterConnection } from "./postmaster-sync";
 import { getYouTubeAuthUrl, exchangeYouTubeCode, fetchYouTubeChannel, fetchYouTubeVideos, fetchChannelAnalytics, fetchTrafficSources, fetchDeviceBreakdown, fetchTopCountries, fetchVideoAnalytics, fetchDemographics, fetchTopSearchTerms, fetchSubscriberStatus, fetchVideoComments, postCommentReply, fetchVideoMetadata, bulkUpdateVideo } from "./youtubeAnalytics";
 import { getGscAuthUrl, exchangeGscCode, fetchGscSites, fetchGscData, fetchGscPageKeywords, inspectGscUrl } from "./searchConsole";
 import { startPlacementScheduler } from "./placementScheduler";
@@ -319,6 +321,7 @@ declare module "express-session" {
     gmailOAuthInboxId: string;
     workspaceOwnerId: string;
     extensionGoogleReturnTo?: string;
+    postmasterOAuth?: { state: string; userId: string; createdAt: number };
   }
 }
 
@@ -8456,7 +8459,7 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
         trafficStats: Array.isArray(d.trafficStats) ? d.trafficStats : [],
       }));
       const { oauthAccessToken: _a, oauthRefreshToken: _r, oauthTokenExpiry: _e, ...safeConn } = conn;
-      res.json({ connected: true, connectedEmail: safeConn.connectedEmail, lastSyncedAt: safeConn.lastSyncedAt, domains });
+      res.json({ connected: true, connectedEmail: safeConn.connectedEmail, lastSyncedAt: safeConn.lastSyncedAt, domains, apiVersion: "v2", reputationRatingsHistorical: true });
     } catch (err) {
       res.status(500).json({ message: "Failed to fetch status" });
     }
@@ -8465,34 +8468,46 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
   app.get("/api/sender-reputation/connect", requireAuth, async (req: Request, res: Response) => {
     try {
       const userId = req.session!.userId!;
-      const url = getPostmasterAuthUrl(userId);
+      const state = crypto.randomBytes(32).toString("hex");
+      req.session.postmasterOAuth = { state, userId, createdAt: Date.now() };
+      await new Promise<void>((resolve, reject) => req.session.save((error) => error ? reject(error) : resolve()));
+      const url = getPostmasterAuthUrl(state);
       res.redirect(url);
     } catch (err) {
       res.status(500).json({ message: "Failed to initiate OAuth" });
     }
   });
 
-  app.get("/api/sender-reputation/callback", async (req: Request, res: Response) => {
-    const { code, state: userId, error } = req.query as Record<string, string>;
-    if (error || !code || !userId) {
+  app.get("/api/sender-reputation/callback", requireAuth, async (req: Request, res: Response) => {
+    const { code, state, error } = req.query;
+    const pending = req.session.postmasterOAuth;
+    if (!pending || pending.userId !== req.session.userId || typeof state !== "string"
+      || state.length !== pending.state.length || !crypto.timingSafeEqual(Buffer.from(state), Buffer.from(pending.state))
+      || Date.now() - pending.createdAt > 15 * 60_000) {
+      return res.redirect("/email-tools/sender-reputation?error=oauth_state");
+    }
+    delete req.session.postmasterOAuth;
+    if (error || typeof code !== "string" || !code) {
       return res.redirect("/email-tools/sender-reputation?error=oauth_failed");
     }
+    const userId = pending.userId;
     try {
       const { accessToken, refreshToken, expiry, email } = await exchangePostmasterCode(code);
-      await storage.upsertPostmasterConnection(userId, { oauthAccessToken: accessToken, oauthRefreshToken: refreshToken, oauthTokenExpiry: expiry, connectedEmail: email });
+      const previous = await storage.getPostmasterConnection(userId);
+      const retainedRefresh = previous?.connectedEmail?.toLowerCase() === email.toLowerCase() ? previous?.oauthRefreshToken ?? null : null;
+      await storage.upsertPostmasterConnection(userId, { oauthAccessToken: accessToken, oauthRefreshToken: refreshToken || retainedRefresh, oauthTokenExpiry: expiry, connectedEmail: email });
       // Immediately sync domain data
       try {
-        const domainData = await fetchPostmasterData(accessToken, refreshToken);
-        for (const d of domainData) {
-          await storage.upsertPostmasterDomain(userId, d.domainName, { latestReputation: d.latestReputation, latestSpamRate: d.latestSpamRate, latestSpfRatio: d.latestSpfRatio, latestDkimRatio: d.latestDkimRatio, latestDmarcRatio: d.latestDmarcRatio, latestEncryptionRatio: d.latestEncryptionRatio, trafficStats: d.trafficStats });
-        }
-        await storage.updatePostmasterLastSynced(userId);
+        const result = await syncPostmasterConnection(userId, storage);
+        if (result.partial) return res.redirect("/email-tools/sender-reputation?sync_error=PARTIAL_SYNC");
       } catch (syncErr) {
-        console.error("[Postmaster] Initial sync failed:", syncErr);
+        const failure = postmasterFailure(syncErr);
+        console.error("[Postmaster] Initial sync failed:", failure.code);
+        return res.redirect(`/email-tools/sender-reputation?sync_error=${failure.code}${failure.needsReconnect ? "&reconnect=1" : ""}`);
       }
       res.redirect("/email-tools/sender-reputation");
     } catch (err) {
-      console.error("[Postmaster] OAuth callback error:", err);
+      console.error("[Postmaster] OAuth callback error:", postmasterFailure(err).code);
       res.redirect("/email-tools/sender-reputation?error=oauth_failed");
     }
   });
@@ -8500,30 +8515,11 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
   app.post("/api/sender-reputation/sync", requireAuth, async (req: Request, res: Response) => {
     try {
       const userId = req.session!.userId!;
-      const conn = await storage.getPostmasterConnection(userId);
-      if (!conn?.oauthAccessToken) return res.status(400).json({ message: "Not connected" });
-      const domainData = await fetchPostmasterData(conn.oauthAccessToken, conn.oauthRefreshToken);
-      for (const d of domainData) {
-        await storage.upsertPostmasterDomain(userId, d.domainName, { latestReputation: d.latestReputation, latestSpamRate: d.latestSpamRate, latestSpfRatio: d.latestSpfRatio, latestDkimRatio: d.latestDkimRatio, latestDmarcRatio: d.latestDmarcRatio, latestEncryptionRatio: d.latestEncryptionRatio, trafficStats: d.trafficStats });
-      }
-      await storage.updatePostmasterLastSynced(userId);
-      res.json({ success: true, domainsUpdated: domainData.length });
+      res.json(await syncPostmasterConnection(userId, storage));
     } catch (err: any) {
-      const errMsg: string = err?.message || "";
-      const isInsufficientScopes =
-        errMsg.toLowerCase().includes("insufficient authentication scopes") ||
-        errMsg.toLowerCase().includes("insufficient scope") ||
-        err?.response?.status === 403 ||
-        err?.code === 403;
-      if (isInsufficientScopes) {
-        console.error("[Postmaster] Sync failed — token lacks postmaster.readonly scope:", err?.message);
-        return res.status(403).json({
-          needsReconnect: true,
-          message: "Your Google connection is missing the Postmaster permission. Please disconnect and reconnect to grant access.",
-        });
-      }
-      console.error("[Postmaster] Sync error:", err);
-      res.status(500).json({ message: "Failed to sync Postmaster data" });
+      const failure = postmasterFailure(err);
+      console.error("[Postmaster] Sync failed:", failure.code);
+      res.status(failure.status).json(failure);
     }
   });
 
