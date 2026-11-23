@@ -1,10 +1,11 @@
 import type { DailyTrafficStat, PostmasterDomainData } from "./postmaster";
+import { POSTMASTER_HISTORY_DAYS, postmasterWindow } from "../shared/postmaster-freshness";
+export { POSTMASTER_HISTORY_DAYS } from "../shared/postmaster-freshness";
 
 const ROOT = "https://gmailpostmastertools.googleapis.com/v2";
 // Live v2 requests reject dates outside the recent history window with a
 // generic INVALID_ARGUMENT, even when the requested interval itself is short.
 // Older cached dates are retained separately by mergePostmasterHistory.
-export const POSTMASTER_HISTORY_DAYS = 120;
 export const POSTMASTER_V2_SCOPES = [
   "https://www.googleapis.com/auth/postmaster.domain",
   "https://www.googleapis.com/auth/postmaster.traffic.readonly",
@@ -206,8 +207,7 @@ export async function fetchPostmasterV2(request: PostmasterRequest, now = new Da
     if (next && seenDomains.has(next)) throw new Error("Google repeated its domain pagination token.");
     if (next) seenDomains.add(next);
   } while (next);
-  const start = new Date(now);
-  start.setUTCDate(start.getUTCDate() - (POSTMASTER_HISTORY_DAYS - 1));
+  const start = new Date(`${postmasterWindow(POSTMASTER_HISTORY_DAYS, now).startDate}T00:00:00Z`);
   const date = (d: Date) => ({ year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() });
   const query = async (domain: string, definitions: V2Metric[]) => {
     const rows: V2Stat[] = [];

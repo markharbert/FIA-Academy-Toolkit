@@ -37,6 +37,7 @@ import { getGmailAuthUrl, exchangeGmailCode, checkGmailPlacement, type Placement
 import { getPostmasterAuthUrl, exchangePostmasterCode } from "./postmaster";
 import { postmasterFailure } from "./postmaster-v2";
 import { syncPostmasterConnection } from "./postmaster-sync";
+import { postmasterFreshness, postmasterWindow, POSTMASTER_HISTORY_DAYS } from "../shared/postmaster-freshness";
 import { getYouTubeAuthUrl, exchangeYouTubeCode, fetchYouTubeChannel, fetchYouTubeVideos, fetchChannelAnalytics, fetchTrafficSources, fetchDeviceBreakdown, fetchTopCountries, fetchVideoAnalytics, fetchDemographics, fetchTopSearchTerms, fetchSubscriberStatus, fetchVideoComments, postCommentReply, fetchVideoMetadata, bulkUpdateVideo } from "./youtubeAnalytics";
 import { getGscAuthUrl, exchangeGscCode, fetchGscSites, fetchGscData, fetchGscPageKeywords, inspectGscUrl } from "./searchConsole";
 import { startPlacementScheduler } from "./placementScheduler";
@@ -8448,8 +8449,10 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
     try {
       const userId = req.session!.userId!;
       const conn = await storage.getPostmasterConnection(userId);
+      const now = new Date();
+      const freshness = { liveFetchDays: POSTMASTER_HISTORY_DAYS, liveFetchWindow: postmasterWindow(POSTMASTER_HISTORY_DAYS, now) };
       if (!conn) {
-        return res.json({ connected: false, domains: [] });
+        return res.json({ connected: false, domains: [], ...freshness });
       }
       const domainRows = await storage.getPostmasterDomains(userId);
       // Ensure trafficStats is always an array — it can be null in the DB if the initial
@@ -8457,9 +8460,12 @@ Keep it concise (3-4 sentences max). Be specific about what commenters are sayin
       const domains = domainRows.map(d => ({
         ...d,
         trafficStats: Array.isArray(d.trafficStats) ? d.trafficStats : [],
+        latestMetricDate: postmasterFreshness(d.trafficStats, 30, now).latestMetricDate,
+        // This is the requested range, not proof that Google returned every date.
+        lastFetchWindow: d.lastFetchedAt ? postmasterWindow(POSTMASTER_HISTORY_DAYS, new Date(d.lastFetchedAt)) : null,
       }));
       const { oauthAccessToken: _a, oauthRefreshToken: _r, oauthTokenExpiry: _e, ...safeConn } = conn;
-      res.json({ connected: true, connectedEmail: safeConn.connectedEmail, lastSyncedAt: safeConn.lastSyncedAt, domains, apiVersion: "v2", reputationRatingsHistorical: true });
+      res.json({ connected: true, connectedEmail: safeConn.connectedEmail, lastSyncedAt: safeConn.lastSyncedAt, domains, ...freshness, apiVersion: "v2", reputationRatingsHistorical: true });
     } catch (err) {
       res.status(500).json({ message: "Failed to fetch status" });
     }

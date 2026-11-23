@@ -1,4 +1,6 @@
 import { useState, useMemo } from "react";
+import { postmasterWindow } from "@shared/postmaster-freshness";
+import { PostmasterFreshness } from "@/components/postmaster-freshness";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -169,11 +171,9 @@ function pct(v: number | null, decimals = 1) {
 
 function filterByDays(stats: DailyTrafficStat[] | null | undefined, days: number): DailyTrafficStat[] {
   if (!stats?.length) return [];
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - days);
-  const cutoffStr = cutoff.toISOString().slice(0, 10);
+  const { startDate: cutoffStr, endDate } = postmasterWindow(days);
   return stats
-    .filter(s => s.date >= cutoffStr)
+    .filter(s => s.date >= cutoffStr && s.date <= endDate)
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -1912,6 +1912,10 @@ function DomainDashboard({ domain, domains, selectedDomain, onSelectDomain, defa
   const latestDmarc = latestFiltered.find(s => s.dmarcSuccessRatio != null)?.dmarcSuccessRatio ?? null;
   const spamColor = latestSpam == null ? "muted" : latestSpam < 0.001 ? "emerald" : latestSpam < 0.003 ? "amber" : "red";
   const authColor = (v: number | null) => v == null ? "muted" : v >= 0.95 ? "emerald" : v >= 0.80 ? "amber" : "red";
+  const metricDate = (key: "spamRate" | "spfSuccessRatio" | "dkimSuccessRatio" | "dmarcSuccessRatio") => {
+    const date = latestFiltered.find(s => s[key] != null)?.date;
+    return date ? `Recorded ${date}` : "Unavailable in this period";
+  };
 
   const actionPlanIssueCount = useMemo(() => {
     const effectiveFiltered = filtered.length > 0 ? filtered : domain.trafficStats;
@@ -1985,7 +1989,7 @@ function DomainDashboard({ domain, domains, selectedDomain, onSelectDomain, defa
           </Select>
           {lastSyncedAt && (
             <span className="text-xs text-muted-foreground whitespace-nowrap">
-              Updated {new Date(lastSyncedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+              Last full sync {new Date(lastSyncedAt).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
             </span>
           )}
           <Button size="sm" variant="outline" onClick={onSync} disabled={isSyncing} data-testid="button-sync-postmaster" className="h-8 text-xs">
@@ -1995,12 +1999,14 @@ function DomainDashboard({ domain, domains, selectedDomain, onSelectDomain, defa
         </div>
       </div>
 
+      <PostmasterFreshness stats={domain.trafficStats} days={days} lastFetchedAt={domain.lastFetchedAt} />
+
       {/* Summary stat cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Spam Rate" value={latestSpam != null ? `${(latestSpam * 100).toFixed(4)}%` : "—"} sublabel="user reported" color={spamColor as any} />
-        <StatCard label="SPF" value={pct(latestSpf, 1)} sublabel="pass rate" color={authColor(latestSpf) as any} />
-        <StatCard label="DKIM" value={pct(latestDkim, 1)} sublabel="pass rate" color={authColor(latestDkim) as any} />
-        <StatCard label="DMARC" value={pct(latestDmarc, 1)} sublabel="pass rate" color={authColor(latestDmarc) as any} />
+        <StatCard label="Spam Rate" value={latestSpam != null ? `${(latestSpam * 100).toFixed(4)}%` : "—"} sublabel={`User reported · ${metricDate("spamRate")}`} color={spamColor as any} />
+        <StatCard label="SPF" value={pct(latestSpf, 1)} sublabel={`Pass rate · ${metricDate("spfSuccessRatio")}`} color={authColor(latestSpf) as any} />
+        <StatCard label="DKIM" value={pct(latestDkim, 1)} sublabel={`Pass rate · ${metricDate("dkimSuccessRatio")}`} color={authColor(latestDkim) as any} />
+        <StatCard label="DMARC" value={pct(latestDmarc, 1)} sublabel={`Pass rate · ${metricDate("dmarcSuccessRatio")}`} color={authColor(latestDmarc) as any} />
       </div>
 
       {/* Tabbed content */}
@@ -2228,7 +2234,11 @@ export default function SenderReputationPage() {
       setSyncError(message);
       queryClient.invalidateQueries({ queryKey: ["/api/sender-reputation/status"] });
       window.history.replaceState({}, "", window.location.pathname);
-      toast({ title: result.partial ? "Some domains refreshed" : "Data refreshed from Google Postmaster", ...(message ? { description: message, variant: "destructive" as const } : {}) });
+      toast({
+        title: result.partial ? "Refresh partially completed" : "Google Postmaster fetch completed",
+        description: message || "Requested the latest 120 dates. Google may omit readings; older saved history and historical ratings are not refreshed.",
+        ...(message ? { variant: "destructive" as const } : {}),
+      });
     },
     onError: (err: any) => {
       let body: any = {};
