@@ -114,7 +114,36 @@ test("v2 fetch handles domain and per-metric pagination, date range, and feedbac
   assert.equal(body.aggregationGranularity, "DAILY");
   assert.equal(body.pageSize, 200);
   assert.deepEqual(body.timeQuery.dateRanges.dateRanges[0].end, { year: 2026, month: 11, day: 23 });
+  assert.deepEqual(body.timeQuery.dateRanges.dateRanges[0].start, { year: 2026, month: 7, day: 27 });
   assert.ok(!JSON.stringify(body).includes("trafficStats"));
+});
+
+test("sync stays inside Google's accepted history window for every statistics and feedback page", async () => {
+  let queries = 0;
+  const result = await fetchPostmasterV2(async (opts) => {
+    if (opts.method === "GET") return { data: { domains: [{ name: "domains/example.test" }] } as any };
+    const body = opts.data as any;
+    const range = body.timeQuery.dateRanges.dateRanges[0];
+    const start = Date.UTC(range.start.year, range.start.month - 1, range.start.day);
+    const end = Date.UTC(range.end.year, range.end.month - 1, range.end.day);
+    // Reproduces Google's live rejection of the former 180-day request.
+    if (start < Date.UTC(2026, 6, 27) || end - start > 119 * 86_400_000) {
+      throw { response: { status: 400, data: { error: { status: "INVALID_ARGUMENT" } } } };
+    }
+    queries++;
+    if (body.metricDefinitions[0].baseMetric.standardMetric === "FEEDBACK_LOOP_SPAM_RATE") {
+      return { data: { domainStats: [metricRow("feedback_0", { doubleValue: .02 })] } as any };
+    }
+    if (body.pageToken) return { data: { domainStats: [metricRow("spamRate", { doubleValue: .01 })] } as any };
+    return { data: {
+      domainStats: [metricRow("feedbackIds", { stringList: { values: ["campaign-A"] } })],
+      nextPageToken: "next",
+    } as any };
+  }, new Date("2026-11-23T02:00:00Z"));
+  assert.equal(queries, 3);
+  assert.equal(result.domains[0].latestSpamRate, .01);
+  assert.equal(result.domains[0].trafficStats[0].feedbackLoops[0].spamRatio, .02);
+  assert.deepEqual(result.warnings, []);
 });
 
 test("all pages of metrics are read, not a fixed six-page truncation", async () => {

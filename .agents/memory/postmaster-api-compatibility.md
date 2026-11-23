@@ -20,3 +20,9 @@ Safe error handling must retain structured diagnostic identifiers, not just a ge
 **Why:** After a production reconnect, logging only `SYNC_UNAVAILABLE` concealed the new failure and made it impossible to distinguish an invalid query from a Google service failure without another publish.
 
 **How to apply:** Keep HTTP status, Google status/reason identifiers, schema field paths, and the failing API stage. Never log full Google request/error objects, OAuth headers, tokens, or raw provider messages.
+
+Live v2 statistics queries must stay within the recent 120-day history window; do not request 180 days from Google or split that older period into shorter requests.
+
+**Why:** Read-only live API comparisons returned HTTP 400 `INVALID_ARGUMENT` for both a 180-day range and a shorter interval beginning 179 days ago. Full metrics queries beginning 119 days ago succeeded across the connected account's domains, including populated and paginated results.
+
+**How to apply:** Fetch the latest 120 calendar dates, merge them into saved history, and retain older cached dates for longer chart ranges. Mocked schema tests alone do not validate provider retention limits.
