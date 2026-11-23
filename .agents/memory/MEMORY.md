@@ -47,3 +47,4 @@
 - [Merge marker detection](merge-marker-detection.md) — decorative equals-sign comment separators can falsely block merge completion.
 - [Workspace calendar grants](workspace-calendar-grants.md) — shared subscriptions stay actor- and invitation-bound; rejoining must not revive a revoked link.
 - [Vault video hosting](vault-video-hosting.md) — Bunny Stream for new Vault videos; keep legacy Vimeo replays working until their videos have been migrated.
+- [Postmaster API compatibility](postmaster-api-compatibility.md) — Google retired the legacy API; use the current data model and do not treat every 403 as missing consent.
