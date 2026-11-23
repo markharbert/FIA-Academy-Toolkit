@@ -1,5 +1,35 @@
 import { google } from "googleapis";
 import { fetchPostmasterV2, POSTMASTER_V2_SCOPES } from "./postmaster-v2";
+import { checkPostmasterV2Contract, skippedPostmasterContract } from "./postmaster-contract";
+import type { PostmasterRequest } from "./postmaster-v2";
+import type { IStorage } from "./storage";
+
+/** Explicit opt-in only. Reads one existing connection; never persists refreshes. */
+export async function checkPostmasterConnectionContract(
+  options: { live: boolean; userId?: string },
+  storage: Pick<IStorage, "getPostmasterConnection">,
+  createRequest: (connection: NonNullable<Awaited<ReturnType<IStorage["getPostmasterConnection"]>>>) => PostmasterRequest = (connection) => {
+    const client = getPostmasterOAuthClient();
+    client.setCredentials({
+      access_token: connection.oauthAccessToken,
+      refresh_token: connection.oauthRefreshToken || undefined,
+      expiry_date: connection.oauthTokenExpiry?.getTime(),
+    });
+    // No token event listener and no storage write callbacks. Refresh stays in
+    // memory; retries are disabled to keep this diagnostic bounded.
+    return <T>(request: Parameters<PostmasterRequest>[0]) => client.request<T>({ ...request, retry: false });
+  },
+) {
+  if (options.live !== true) return skippedPostmasterContract("OPT_IN_REQUIRED");
+  if (!options.userId) return skippedPostmasterContract("CONNECTION_SELECTION_REQUIRED");
+  try {
+    const connection = await storage.getPostmasterConnection(options.userId);
+    if (!connection?.oauthAccessToken) return skippedPostmasterContract("NO_AUTHORIZED_CONNECTION");
+    return await checkPostmasterV2Contract(createRequest(connection));
+  } catch {
+    return { ...skippedPostmasterContract("CONNECTION_CHECK_FAILED"), status: "failed" as const };
+  }
+}
 
 export function getPostmasterOAuthClient() {
   const clientId = process.env.GOOGLE_CLIENT_ID;

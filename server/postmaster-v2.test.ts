@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { fetchPostmasterV2, normalizePostmasterV2, mergePostmasterHistory, summarizePostmasterDomain, postmasterFailure, POSTMASTER_METRICS, POSTMASTER_V2_SCOPES } from "./postmaster-v2";
 import { syncPostmasterConnection } from "./postmaster-sync";
 import type { PostmasterRequest } from "./postmaster-v2";
+import { checkPostmasterV2Contract } from "./postmaster-contract";
+import { checkPostmasterConnectionContract } from "./postmaster";
 
 const day = { year: 2026, month: 11, day: 22 };
 const metricRow = (metric: string, value: unknown, date = day) => ({ date, metric, value } as any);
@@ -258,4 +260,138 @@ test("partial sync updates only successful domains and does not claim all domain
   assert.equal(storage.writes.length, 1);
   assert.equal(storage.writes[0].name, "example.test");
   assert.equal(storage.synced, 0);
+});
+
+const contractNow = new Date("2026-11-23T12:00:00Z");
+const contractPage = (domainStats: unknown[] = [], nextPageToken?: string) => ({
+  data: { domainStats, ...(nextPageToken ? { nextPageToken } : {}) } as any,
+});
+const oneDomain = () => ({ data: { domains: [{ name: "domains/private.example" }] } as any });
+
+test("live contract requires explicit opt-in and selection before reading credentials or making requests", async () => {
+  let reads = 0;
+  let factories = 0;
+  const storage = { getPostmasterConnection: async () => { reads++; return undefined; } };
+  const factory = (): PostmasterRequest => { factories++; throw new Error("must not create client"); };
+  for (const live of [false, undefined, "true", 1]) {
+    const result = await checkPostmasterConnectionContract({ live: live as any, userId: "selected" }, storage, factory);
+    assert.equal(result.status, "skipped");
+    assert.equal(result.reason, "OPT_IN_REQUIRED");
+    assert.equal(result.requests, 0);
+  }
+  assert.equal((await checkPostmasterConnectionContract({ live: true }, storage, factory)).reason, "CONNECTION_SELECTION_REQUIRED");
+  assert.equal(reads, 0);
+  assert.equal(factories, 0);
+  assert.equal((await checkPostmasterConnectionContract({ live: true, userId: "selected" }, storage, factory)).reason, "NO_AUTHORIZED_CONNECTION");
+  assert.equal(reads, 1);
+  assert.equal(factories, 0);
+});
+
+test("opted-in check uses existing credentials without storage writes or sync timestamp changes", async () => {
+  const storage = fakeStorage();
+  let created = 0;
+  const result = await checkPostmasterConnectionContract({ live: true, userId: "user1" }, storage as any, (connection) => {
+    created++;
+    assert.equal(connection.oauthAccessToken, "test-access");
+    return async () => ({ data: { domains: [] } as any });
+  });
+  assert.equal(created, 1);
+  assert.equal(result.reason, "NO_DOMAINS");
+  assert.equal(result.status, "skipped");
+  assert.deepEqual(storage.writes, []);
+  assert.equal(storage.synced, 0);
+});
+
+test("live contract exercises full recent queries, normalization and real continuation tokens, sampling one domain", async () => {
+  const calls: any[] = [];
+  const report = await checkPostmasterV2Contract(async (opts) => {
+    calls.push(opts);
+    assert.ok(opts.timeout > 0 && opts.timeout <= 10_000);
+    if (opts.method === "GET") return { data: {
+      domains: [{ name: opts.params?.pageToken ? "domains/another.private" : "domains/private.example" }],
+      ...(!opts.params?.pageToken ? { nextPageToken: "private-domain-token" } : {}),
+    } as any };
+    assert.ok(opts.url.includes("private.example"));
+    const body = opts.data as any;
+    assert.deepEqual(body.timeQuery.dateRanges.dateRanges[0], {
+      start: { year: 2026, month: 7, day: 27 }, end: { year: 2026, month: 11, day: 23 },
+    });
+    if (body.metricDefinitions[0].name.startsWith("feedback_")) {
+      return body.pageToken ? contractPage([metricRow("feedback_0", { doubleValue: .02 })])
+        : contractPage([], "private-feedback-token");
+    }
+    assert.deepEqual(body.metricDefinitions, POSTMASTER_METRICS);
+    return body.pageToken ? contractPage([metricRow("spamRate", { doubleValue: 0 })])
+      : contractPage([metricRow("feedbackIds", { stringList: { values: ["private-campaign"] } })], "private-stats-token");
+  }, contractNow);
+  assert.deepEqual(report, {
+    status: "passed", reason: "LIVE_CONTRACT_VERIFIED", requests: 6,
+    requestContract: "passed", schemaNormalization: "passed", pagination: "passed",
+  });
+  assert.equal(calls[3].data.pageToken, "private-stats-token");
+  assert.equal(calls[5].data.pageToken, "private-feedback-token");
+  assert.ok(!JSON.stringify(report).includes("private"));
+});
+
+test("empty, privacy-suppressed and unpaginated live responses explicitly skip unexercised checks", async () => {
+  for (const rows of [[], [metricRow("spamRate", {})], [metricRow("spamRate", { doubleValue: .01 })]]) {
+    const report = await checkPostmasterV2Contract(async (opts) => opts.method === "GET" ? oneDomain() : contractPage(rows), contractNow);
+    assert.equal(report.status, "skipped");
+    assert.equal(report.requestContract, "passed");
+    assert.equal(report.pagination, "skipped");
+    assert.equal(report.schemaNormalization, rows[0]?.value?.doubleValue ? "passed" : "skipped");
+    assert.equal(report.reason, report.schemaNormalization === "passed" ? "PAGINATION_NOT_OBSERVED" : "NO_USABLE_METRICS");
+  }
+});
+
+test("live schema drift fails instead of silently normalizing to empty or zero", async () => {
+  const cases = [
+    { domainStats: "private-malformed" },
+    { domainStats: [metricRow("unexpectedMetric", { doubleValue: .1 })] },
+    { domainStats: [metricRow("spamRate", { intValue: "1" })] },
+    { domainStats: [metricRow("spamRate", { doubleValue: 2 })] },
+    { domainStats: [metricRow("spamRate", { doubleValue: .1 }, { year: 2026, month: 2, day: 30 })] },
+    { domainStats: [metricRow("spamRate", { doubleValue: .1 }, { year: 2026, month: 7, day: 26 })] },
+    { domainStats: [metricRow("feedbackIds", { stringList: { values: [123] } })] },
+    { domainStats: [], nextPageToken: 123 },
+    null,
+  ];
+  for (const data of cases) {
+    const result = await checkPostmasterV2Contract(async (opts) => opts.method === "GET" ? oneDomain() : { data: data as any }, contractNow);
+    assert.equal(result.status, "failed");
+    assert.match(result.reason, /CHANGED$/);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+  const domains = await checkPostmasterV2Contract(async () => ({ data: { domains: [{ name: "invalid/private-domain" }] } as any }), contractNow);
+  assert.equal(domains.reason, "DOMAIN_SCHEMA_CHANGED");
+});
+
+test("contract reports provider rejection and authorization failures safely, never as live success", async () => {
+  for (const [status, reason] of [[400, "QUERY_REJECTED"], [401, "AUTH_EXPIRED"], [429, "RATE_LIMITED"]] as const) {
+    const result = await checkPostmasterV2Contract(async () => {
+      throw { response: { status, data: { error: { message: "private-metrics" } } },
+        config: { headers: { Authorization: "private-token" } } };
+    }, contractNow);
+    assert.equal(result.status, "failed");
+    assert.equal(result.reason, reason);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+});
+
+test("contract bounds even unique endless pagination and does not claim unchecked pages passed", async () => {
+  let calls = 0;
+  const result = await checkPostmasterV2Contract(async () => {
+    calls++;
+    return { data: { domains: [], nextPageToken: `private-page-${calls}` } as any };
+  }, contractNow);
+  assert.equal(calls, 40);
+  assert.equal(result.status, "failed");
+  assert.equal(result.reason, "REQUEST_BUDGET_EXCEEDED");
+});
+
+test("contract fails repeated statistics tokens rather than accepting a truncated successful check", async () => {
+  const report = await checkPostmasterV2Contract(async (opts) => opts.method === "GET" ? oneDomain()
+    : contractPage([metricRow("spamRate", { doubleValue: .01 })], "private-repeated-token"), contractNow);
+  assert.equal(report.status, "failed");
+  assert.ok(!JSON.stringify(report).includes("private"));
 });
