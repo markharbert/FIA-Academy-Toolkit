@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { Check, ChevronDown, ChevronUp, Eye, EyeOff, FolderCog, Library, Pencil, Plus, Search, SlidersHorizontal, Trash2 } from "lucide-react";
@@ -10,6 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
+import { Checkbox } from "@/components/ui/checkbox";
+import { VaultBulkDeleteDialog, type VaultDeleteTarget } from "@/components/vault-bulk-delete-dialog";
 
 type Replay = { id: string; title: string; description?: string | null; category?: string | null; status: "draft" | "published"; durationMinutes?: number | null; tags?: string[] | null; sortOrder?: number };
 type ReplayCategory = { id: string; name: string; replayCount: number };
@@ -29,6 +31,9 @@ export default function AdminTrainingLibraryPage() {
   const [remove, setRemove] = useState<Replay | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Replay | null>(null);
   const [deleteText, setDeleteText] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkTargets, setBulkTargets] = useState<VaultDeleteTarget[] | null>(null);
+  useEffect(() => { setSelected(new Set()); }, [status, category, search]);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [editingCategory, setEditingCategory] = useState<ReplayCategory | null>(null);
@@ -46,6 +51,13 @@ export default function AdminTrainingLibraryPage() {
       && (category === "all" || replay.category === category)
       && (!term || [replay.title, replay.description, replay.category, ...(replay.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(term)));
   }, [allReplays, category, search, status]);
+  const selectedReplays = visible.filter(replay => selected.has(replay.id));
+  const allVisibleSelected = visible.length > 0 && selectedReplays.length === visible.length;
+  const toggleSelection = (id: string, checked: boolean) => setSelected(previous => {
+    const next = new Set(previous);
+    if (checked) next.add(id); else next.delete(id);
+    return next;
+  });
   const canReorder = status === "all" && category === "all" && !search.trim();
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["/api/admin/training-replays"] });
@@ -136,13 +148,32 @@ export default function AdminTrainingLibraryPage() {
         <div className="mt-3 flex flex-wrap items-center gap-2"><span className="mr-1 text-xs font-bold uppercase tracking-wider text-slate-500">Category</span><Button size="sm" variant={category === "all" ? "default" : "outline"} onClick={() => setCategory("all")}>All <span className="ml-1 opacity-65">{allReplays.length}</span></Button>{categories.map((item) => <Button key={item} size="sm" variant={category === item ? "default" : "outline"} onClick={() => setCategory(item)}>{item}</Button>)}</div>
       </section>
       {!canReorder && <div className="mb-3 rounded-lg border border-violet-100 bg-violet-50 px-3 py-2 text-xs text-violet-900">Ordering is locked while you are searching or filtering. Clear filters to reorder the complete catalog safely.</div>}
+      {!isLoading && !isError && visible.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-violet-100 bg-white p-3">
+        <Checkbox id="vault-select-visible" aria-label={`Select all ${visible.length} shown replays`}
+          checked={allVisibleSelected ? true : selectedReplays.length ? "indeterminate" : false}
+          onCheckedChange={checked => setSelected(checked === true ? new Set(visible.map(replay => replay.id)) : new Set())} />
+        <Label htmlFor="vault-select-visible">Select all {visible.length} shown</Label>
+        <span className="text-sm text-slate-600">{selectedReplays.length} selected</span>
+        {selectedReplays.length > 0 && <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear selection</Button>}
+        <Button variant="destructive" size="sm" className="ml-auto"
+          disabled={!selectedReplays.length || selectedReplays.length > 500}
+          onClick={() => setBulkTargets(selectedReplays.map(({ id, title }) => ({ id, title })))}>
+          <Trash2 className="mr-2 h-4 w-4" />Delete selected ({selectedReplays.length})
+        </Button>
+        {selectedReplays.length > 500 && <p className="w-full text-sm text-destructive">Select up to 500 replays at a time.</p>}
+      </div>}
       {isLoading ? <div className="space-y-2">{[1, 2, 3, 4].map((item) => <div key={item} className="h-24 animate-pulse rounded-xl bg-violet-100/70" />)}</div> : isError ? <div className="rounded-xl border border-destructive/30 bg-white p-8 text-center"><p className="font-semibold text-destructive">The replay library could not be loaded.</p><Button variant="outline" size="sm" className="mt-3" onClick={() => refetch()}>Try again</Button></div> : visible.length === 0 ? <div className="rounded-xl border border-dashed border-violet-200 bg-white/70 p-14 text-center"><Library className="mx-auto h-9 w-9 text-violet-300" /><h2 className="mt-3 font-semibold">No replays match this view</h2><p className="mt-1 text-sm text-muted-foreground">Change a filter or add a new replay to the archive.</p></div> :
         <div className="overflow-hidden rounded-xl border border-violet-100 bg-white shadow-sm">{visible.map((replay, index) => <article key={replay.id} className="group flex gap-3 border-b border-violet-50 p-3 last:border-0 hover:bg-violet-50/40">
+          <Checkbox className="mt-3 shrink-0" aria-label={`Select ${replay.title}`} checked={selected.has(replay.id)}
+            onCheckedChange={checked => toggleSelection(replay.id, checked === true)} />
           <div className="hidden w-9 shrink-0 flex-col justify-center sm:flex">{canReorder ? <><Button variant="ghost" size="icon" aria-label={`Move ${replay.title} up`} disabled={index === 0 || reorder.isPending} onClick={() => reorder.mutate({ from: index, to: index - 1 })}><ChevronUp className="h-4 w-4" /></Button><Button variant="ghost" size="icon" aria-label={`Move ${replay.title} down`} disabled={index === allReplays.length - 1 || reorder.isPending} onClick={() => reorder.mutate({ from: index, to: index + 1 })}><ChevronDown className="h-4 w-4" /></Button></> : <span className="text-center font-mono text-xs text-slate-400">—</span>}</div>
            <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><h2 className="font-bold text-slate-900">{replay.title}</h2>{replay.status === "published" ? <Badge className="gap-1 bg-emerald-600 text-white hover:bg-emerald-600"><Check className="h-3 w-3" />Published</Badge> : <Badge variant="secondary">Draft</Badge>}{replay.category && <span className="rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">{replay.category}</span>}</div><p className="mt-1 line-clamp-1 text-sm text-slate-600">{replay.description || "No description yet"}</p><div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">{replay.durationMinutes ? <span>{replay.durationMinutes} min</span> : <span>Duration not set</span>}{replay.tags?.slice(0, 4).map((tag) => <Badge key={tag} variant="outline" className="font-normal">{tag}</Badge>)}</div></div>
           <div className="flex shrink-0 items-start gap-0.5"><Button variant="ghost" size="icon" aria-label={`Edit ${replay.title}`} onClick={() => setLocation(`/admin/training-library/${replay.id}`)}><Pencil className="h-4 w-4" /></Button><Button variant="ghost" size="icon" aria-label={replay.status === "published" ? "Unpublish replay" : "Publish replay"} onClick={() => update.mutate({ id: replay.id, body: { status: replay.status === "published" ? "draft" : "published" } })}>{replay.status === "published" ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}</Button><Button variant="ghost" size="icon" className="text-destructive" aria-label={`Delete ${replay.title}`} onClick={() => setRemove(replay)}><Trash2 className="h-4 w-4" /></Button></div>
         </article>)}</div>}
     </div>
+    <VaultBulkDeleteDialog targets={bulkTargets} onClose={() => setBulkTargets(null)} onDeleted={() => {
+      setBulkTargets(null); setSelected(new Set()); refresh();
+    }} />
     <Dialog open={categoriesOpen} onOpenChange={setCategoriesOpen}>
       <DialogContent className="max-w-xl">
         <DialogHeader>

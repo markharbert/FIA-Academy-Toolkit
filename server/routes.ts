@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createBulkReplayDeleteHandler } from "./training-replay-bulk-delete";
 import { registerBunnyRoutes } from "./bunny-routes";
 import { registerCourseBunnyRoutes } from "./course-bunny-routes";
 import { withCourseMigrationLock } from "./course-bunny-repository";
@@ -14504,6 +14505,9 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       res.status(500).json({ message: "Failed to update replay" });
     }
   });
+
+  app.post("/api/admin/training-replays/bulk-delete", requireAdmin,
+    createBulkReplayDeleteHandler(ids => storage.deleteTrainingReplays(ids)));
 
   app.delete("/api/admin/training-replays/:id", requireAdmin, async (req, res) => {
     try {

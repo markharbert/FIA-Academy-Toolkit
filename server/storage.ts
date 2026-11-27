@@ -73,6 +73,7 @@ import { collectCourseModuleSubtreeIds } from "@shared/course-structure";
 import { slugify } from "@shared/slug";
 import crypto from "crypto";
 import { db, pool } from "./db";
+import { deleteTrainingReplayBatch } from "./training-replay-bulk-delete";
 import { readDeletionSnapshot, deleteUnchangedTarget, type DeletionKind, type DeletionSnapshot } from "./project-deletion";
 import { eq, and, lt, lte, gte, isNull, desc, gt, sql, or, ilike, count, asc, inArray, getTableColumns } from "drizzle-orm";
 
@@ -902,6 +903,7 @@ export interface IStorage {
   updateTrainingReplay(id: string, updates: Partial<TrainingReplay>): Promise<TrainingReplay | undefined>;
   saveTrainingReplayTranscript(id: string, updates: Partial<TrainingReplay>): Promise<TrainingReplay | undefined>;
   deleteTrainingReplay(id: string): Promise<boolean>;
+  deleteTrainingReplays(ids: string[]): Promise<string[]>;
   reorderTrainingReplays(orderedIds: string[]): Promise<void>;
   importTrainingReplays(rows: TrainingReplayImportRow[]): Promise<TrainingReplayImportResult>;
   getTrainingReplayResources(replayId: string): Promise<TrainingReplayResource[]>;
@@ -6775,6 +6777,10 @@ export class DatabaseStorage implements IStorage {
   async deleteTrainingReplay(id: string): Promise<boolean> {
     const [row] = await db.delete(trainingReplays).where(eq(trainingReplays.id, id)).returning();
     return !!row;
+  }
+
+  async deleteTrainingReplays(ids: string[]): Promise<string[]> {
+    return deleteTrainingReplayBatch(pool, ids);
   }
 
   async reorderTrainingReplays(orderedIds: string[]): Promise<void> {
