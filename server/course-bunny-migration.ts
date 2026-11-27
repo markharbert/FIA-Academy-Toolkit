@@ -8,13 +8,19 @@ export type MigrationJob = {
   status: string; error: string | null; progress: number;
 };
 type Dependencies = {
-  bunny: Pick<BunnyStream, "libraryId" | "collections" | "createCollection" | "findVideo" | "fetchFromUrl" | "video" | "playData" | "syncChapters">;
+  bunny: Pick<BunnyStream, "libraryId" | "collections" | "createCollection" | "renameCollection" | "findVideo" | "fetchFromUrl" | "video" | "playData" | "syncChapters" | "renameVideo">;
   courseTitle: string;
+  lessonTitle: string;
+  courseCollectionId?: string;
   save: (patch: Partial<MigrationJob>) => Promise<void>;
   apply: (url: string) => Promise<boolean>;
   chapters: Array<{ startSeconds: number; title: string }>;
   download?: typeof getVimeoVideoDownload;
 };
+
+export function courseBunnyVideoTitle(courseTitle: string, lessonTitle: string) {
+  return `${courseTitle.trim()} — ${lessonTitle.trim()}`.slice(0, 255);
+}
 
 export async function advanceCourseVideoMigration(job: MigrationJob, deps: Dependencies) {
   const { bunny, save } = deps;
@@ -22,15 +28,20 @@ export async function advanceCourseVideoMigration(job: MigrationJob, deps: Depen
   const savePatch = async (patch: Partial<MigrationJob>) => { await save(patch); Object.assign(job, patch); };
   try {
     if (!job.collectionId) {
-      const name = `${deps.courseTitle.slice(0, 140)} [FIA ${job.courseId}]`;
-      let found: { guid: string } | undefined;
-      for (let page = 1; page <= 100; page++) {
-        const result = await bunny.collections(page);
-        found = result.items.find(item => item.name === name);
-        if (found || !result.hasMore) break;
-        if (page === 100) throw new BunnyError("Could not safely locate the course collection.");
+      // Identity comes from stored IDs, not a mutable display name. Only the
+      // old, course-ID-bearing name is safe to discover without a stored ID.
+      const legacyName = `${deps.courseTitle.slice(0, 140)} [FIA ${job.courseId}]`;
+      let found = deps.courseCollectionId ? { guid: deps.courseCollectionId } : undefined;
+      if (!found) {
+        for (let page = 1; page <= 100; page++) {
+          const result = await bunny.collections(page);
+          found = result.items.find(item => item.name === legacyName);
+          if (found || !result.hasMore) break;
+          if (page === 100) throw new BunnyError("Could not safely locate the course collection.");
+        }
       }
-      const collection = found || await bunny.createCollection(name);
+      const collection = found || await bunny.createCollection(deps.courseTitle);
+      if (found) await bunny.renameCollection(collection.guid, deps.courseTitle);
       await savePatch({ collectionId: collection.guid });
     }
     if (!job.bunnyId) {
@@ -63,6 +74,11 @@ export async function advanceCourseVideoMigration(job: MigrationJob, deps: Depen
     // Status alone is insufficient: check that Bunny actually exposes playable data.
     const playback = await bunny.playData(job.bunnyId!);
     if (!playback.videoPlaylistUrl && !playback.originalUrl) throw new BunnyError("Bunny reports ready but has not provided a playback source. Retry once it is available.");
+    // Keep the unique import marker until the Bunny ID is durably known, so
+    // interrupted imports can still be reconciled without creating duplicates.
+    // Only Bunny's display title changes; Toolkit course/lesson titles do not.
+    const title = courseBunnyVideoTitle(deps.courseTitle, deps.lessonTitle);
+    if (video.title !== title) await bunny.renameVideo(job.bunnyId!, title);
     if (deps.chapters.length) await bunny.syncChapters(job.bunnyId!, deps.chapters);
     const applied = await deps.apply(bunnyEmbedUrl(job.libraryId, job.bunnyId!));
     await savePatch({

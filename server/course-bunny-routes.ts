@@ -106,11 +106,15 @@ export async function advanceCourseMigration(courseId: string) {
       ORDER BY updated_at,lesson_id LIMIT 1`, [courseId]);
     if (!result.rows[0]) return;
     const job = mapMigration(result.rows[0]);
-    const details = await client.query(`SELECT l.transcript_chapters,c.title FROM course_lessons l
-      JOIN courses c ON c.id=l.course_id WHERE l.id=$1`, [job.lessonId]);
+    const details = await client.query(`SELECT l.transcript_chapters,l.title AS lesson_title,c.title,
+      (SELECT collection_id FROM course_video_migrations
+        WHERE course_id=l.course_id AND library_id=$2 AND collection_id IS NOT NULL
+        ORDER BY updated_at,lesson_id LIMIT 1) AS collection_id FROM course_lessons l
+      JOIN courses c ON c.id=l.course_id WHERE l.id=$1`, [job.lessonId, job.libraryId]);
     if (!details.rows[0]) return;
     await advanceCourseVideoMigration(job, {
-      bunny: new BunnyStream(), courseTitle: details.rows[0].title,
+      bunny: new BunnyStream(), courseTitle: details.rows[0].title, lessonTitle: details.rows[0].lesson_title,
+      courseCollectionId: details.rows[0].collection_id || undefined,
       chapters: details.rows[0].transcript_chapters || [],
       save: patch => saveMigration(client, job, patch),
       apply: async url => {

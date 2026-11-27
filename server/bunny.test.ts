@@ -13,6 +13,34 @@ const config = { libraryId: "12345", apiKey: "unit-test-key", tokenKey: "unit-te
 const rawVideo = { guid: VIDEO, title: "Training", status: 4, videoLibraryId: 12345, length: 181, encodeProgress: 100, thumbnailUrl: "https://example.b-cdn.net/thumbnail.jpg" };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
 
+test("renaming a Bunny video sends only its display title and surfaces rejected updates", async () => {
+  const client = new BunnyStream(config, (async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, `/library/12345/videos/${VIDEO}`);
+    assert.equal(init?.method, "POST");
+    assert.deepEqual(JSON.parse(init!.body as string), { title: "Launch — Welcome to The Family" });
+    return json({ success: true });
+  }) as typeof fetch);
+  await client.renameVideo(VIDEO, "Launch — Welcome to The Family");
+  const rejected = new BunnyStream(config, (async () => json({ success: false })) as typeof fetch);
+  await assert.rejects(rejected.renameVideo(VIDEO, "Launch — Welcome"), /could not update the video title/);
+});
+
+test("folder renaming changes only the exact name and rejects unsupported lengths", async () => {
+  let requests = 0;
+  const client = new BunnyStream(config, (async (url, init) => {
+    requests++;
+    assert.equal(new URL(String(url)).pathname, `/library/12345/collections/${COLLECTION}`);
+    assert.equal(init?.method, "POST");
+    assert.deepEqual(JSON.parse(init!.body as string), { name: "Launch" });
+    return json({ success: true });
+  }) as typeof fetch);
+  await client.renameCollection(COLLECTION, "Launch");
+  await assert.rejects(client.renameCollection(COLLECTION, "x".repeat(256)), /255/);
+  assert.equal(requests, 1);
+  const rejected = new BunnyStream(config, (async () => json({ success: false })) as typeof fetch);
+  await assert.rejects(rejected.renameCollection(COLLECTION, "Launch"), /could not update the course folder/);
+});
+
 test("recognizes Bunny embed and play URLs, not malicious lookalikes", () => {
   assert.deepEqual(parseBunnyVideoUrl(bunnyEmbedUrl("12345", VIDEO)), { libraryId: "12345", videoId: VIDEO });
   assert.ok(parseBunnyVideoUrl(`https://iframe.mediadelivery.net/play/12345/${VIDEO}?t=40`));

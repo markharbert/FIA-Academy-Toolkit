@@ -62,7 +62,20 @@ export class BunnyStream {
   }
 
   createCollection(name: string) {
+    this.validateCollectionName(name);
     return this.request<{ guid: string; name: string }>("/collections", { method: "POST", body: JSON.stringify({ name }) });
+  }
+
+  private validateCollectionName(name: string) {
+    if (!name.trim() || name.length > 255) throw new BunnyError("Bunny folder names must contain 1–255 characters. Shorten the course name before syncing or migrating.", 400);
+  }
+
+  async renameCollection(id: string, name: string) {
+    this.validateCollectionName(name);
+    const result = await this.request<{ success: boolean }>(`/collections/${encodeURIComponent(id)}`, {
+      method: "POST", body: JSON.stringify({ name }),
+    });
+    if (!result.success) throw new BunnyError("Bunny could not update the course folder name. Please retry.");
   }
 
   async fetchFromUrl(url: string, title: string, collectionId: string) {
@@ -95,6 +108,13 @@ export class BunnyStream {
 
   rawVideo(id: string) {
     return this.request<BunnyRawVideo>(`/videos/${encodeURIComponent(id)}`);
+  }
+
+  async renameVideo(id: string, title: string) {
+    const result = await this.request<{ success: boolean }>(`/videos/${encodeURIComponent(id)}`, {
+      method: "POST", body: JSON.stringify({ title }),
+    });
+    if (!result.success) throw new BunnyError("Bunny could not update the video title. Please retry.");
   }
 
   publicVideo(video: BunnyRawVideo) {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { registerBunnyRoutes } from "./bunny-routes";
 import { registerCourseBunnyRoutes } from "./course-bunny-routes";
 import { withCourseMigrationLock } from "./course-bunny-repository";
+import { saveCourseAfterBunnySync, syncStoredCourseBunnyNames } from "./course-bunny-names";
 import { BunnyError } from "./bunny";
 import { bunnyEmbedUrl } from "../shared/bunny-video";
 import { requireConfiguredBunnyReference } from "./bunny";
@@ -13689,11 +13690,20 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         ...parsed.data,
         ...(parsed.data.title ? { slug: await uniqueCourseSlug(parsed.data.title, req.params.id) } : {}),
       };
-      const course = await storage.updateCourse(req.params.id, updates);
+      const course = updates.title === undefined
+        ? await storage.updateCourse(req.params.id, updates)
+        : await withCourseMigrationLock(req.params.id, async client => {
+          const current = await storage.getCourse(req.params.id);
+          if (!current) return undefined;
+          return saveCourseAfterBunnySync(current.title, updates.title!,
+            title => syncStoredCourseBunnyNames(client, req.params.id, title),
+            () => storage.updateCourse(req.params.id, updates));
+        });
+      if (course === null) throw new BunnyError("A video migration is updating this course. Please retry saving in a moment.", 409);
       if (!course) return res.status(404).json({ message: "Not found" });
       res.json(course);
     } catch (e) {
-      res.status(500).json({ message: "Failed to update course" });
+      res.status(e instanceof BunnyError ? e.status : 500).json({ message: e instanceof BunnyError ? e.message : "Failed to update course" });
     }
   });
 

@@ -15,6 +15,18 @@ The user also wants course lesson videos moved from Vimeo to Bunny, not only Vau
 
 **How to apply:** Treat course migration as part of the Bunny hosting direction. A feasibility discussion is not authorization to transfer videos or replace lesson links; obtain approval before running a migration.
 
+Course video titles in Bunny should be the course name followed by the lesson name, for example `Launch — Welcome to The Family`. This naming change is **in Bunny only**, not in Toolkit course or lesson names.
+
+**Why:** The user wants imported videos easy to find in Bunny and explicitly clarified that Toolkit names must stay unchanged.
+
+**How to apply:** Use this format for completed imports and any requested cleanup of existing Bunny titles; preserve the underlying Toolkit titles.
+
+Bunny course folders must use the exact course name shown in the Toolkit, and a course rename in the Toolkit must sync to its Bunny folder. The Toolkit is the source of truth; do not change Toolkit names to match Bunny.
+
+**Why:** The user said matching folder names, including after course renames, are necessary to keep videos organized and easy to find.
+
+**How to apply:** Retain the association when names change; rename the existing Bunny folder rather than creating another folder or adding internal identifiers to its visible name.
+
 Keep Bunny's direct-URL protections enabled. Server-side audio extraction needs the Bunny player referrer, even when the returned HLS playlist has no CDN token authentication.
 
 **Why:** A real upload completed and embedded playback worked, but the same HLS playlist returned HTTP 403 to a server decoder without a referrer. Sending the player referrer allowed decoding without weakening library security.
