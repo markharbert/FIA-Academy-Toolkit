@@ -309,7 +309,7 @@ export async function getVimeoVideoMetadata(videoId: string): Promise<VimeoVideo
   };
 }
 
-export async function getVimeoVideoDownload(videoId: string): Promise<VimeoVideoDownload> {
+export async function getVimeoVideoDownload(videoId: string, preference: "smallest" | "highest" = "smallest"): Promise<VimeoVideoDownload> {
   if (!VIMEO_ACCESS_TOKEN) throw new Error("Vimeo access is not configured");
   const payload = await vimeoGet(
     `/videos/${encodeURIComponent(videoId)}?fields=download,files`,
@@ -326,18 +326,22 @@ export async function getVimeoVideoDownload(videoId: string): Promise<VimeoVideo
     )
     .map((file: any) => ({
       link: file.link as string,
+      original: file.quality === "source" || file.quality === "original" ? 1 : 0,
+      pixels: (Number(file.width) || 0) * (Number(file.height) || 0),
       size: Number.isFinite(Number(file.size)) && Number(file.size) > 0
         ? Number(file.size)
         : null,
     }))
-    .sort((a: VimeoVideoDownload, b: VimeoVideoDownload) =>
-      (a.size ?? Number.MAX_SAFE_INTEGER) - (b.size ?? Number.MAX_SAFE_INTEGER),
+    .sort((a, b) =>
+      preference === "highest"
+        ? b.original - a.original || b.pixels - a.pixels || (b.size ?? 0) - (a.size ?? 0)
+        : (a.size ?? Number.MAX_SAFE_INTEGER) - (b.size ?? Number.MAX_SAFE_INTEGER),
     );
   const smallest = candidates[0];
   if (!smallest) {
     throw new Error("Vimeo did not provide a downloadable file for this video.");
   }
-  return smallest;
+  return { link: smallest.link, size: smallest.size };
 }
 
 async function listVimeoChapters(videoId: string): Promise<VimeoChapter[]> {

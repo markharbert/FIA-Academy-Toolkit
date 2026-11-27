@@ -65,6 +65,26 @@ export class BunnyStream {
     return this.request<{ guid: string; name: string }>("/collections", { method: "POST", body: JSON.stringify({ name }) });
   }
 
+  async fetchFromUrl(url: string, title: string, collectionId: string) {
+    const source = new URL(url);
+    if (source.protocol !== "https:") throw new BunnyError("Video transfer requires an HTTPS source.", 400);
+    const result = await this.request<{ success: boolean }>(
+      `/videos/fetch?collectionId=${encodeURIComponent(collectionId)}`,
+      { method: "POST", body: JSON.stringify({ url, title }) },
+    );
+    if (!result.success) throw new BunnyError("Bunny did not accept the video transfer.");
+  }
+
+  async findVideo(title: string, collectionId: string) {
+    for (let page = 1; page <= 100; page++) {
+      const result = await this.videos(page, collectionId, title);
+      const match = result.items.find((video) => video.title === title);
+      if (match) return match;
+      if (!result.hasMore) return null;
+    }
+    throw new BunnyError("Too many matching videos to safely identify this transfer.");
+  }
+
   async videos(page: number, collection?: string, search?: string) {
     const params = new URLSearchParams({ page: String(page), itemsPerPage: "24", orderBy: "date" });
     if (collection) params.set("collection", collection);

@@ -1,5 +1,7 @@
+import { bunnyEmbedUrl, parseBunnyVideoUrl } from "@shared/bunny-video";
+
 export type LessonVideo =
-  | { kind: "iframe"; provider: "youtube" | "vimeo" | "voomly" | "wistia"; url: string }
+  | { kind: "iframe"; provider: "youtube" | "vimeo" | "voomly" | "wistia" | "bunny"; url: string }
   | { kind: "file"; provider: "mp4" | "hls"; url: string };
 
 const hostIs = (hostname: string, domain: string) =>
@@ -14,6 +16,14 @@ export function resolveLessonVideo(raw: string | null | undefined): LessonVideo 
     const parts = url.pathname.split("/").filter(Boolean);
     if (/\.mp4$/i.test(url.pathname)) return { kind: "file", provider: "mp4", url: url.href };
     if (/\.m3u8$/i.test(url.pathname)) return { kind: "file", provider: "hls", url: url.href };
+    const bunny = parseBunnyVideoUrl(url.href);
+    if (bunny) {
+      return {
+        kind: "iframe",
+        provider: "bunny",
+        url: bunnyEmbedUrl(bunny.libraryId, bunny.videoId),
+      };
+    }
 
     if (hostIs(host, "youtube.com") || hostIs(host, "youtube-nocookie.com") || host === "youtu.be") {
       const id = host === "youtu.be" ? parts[0] :

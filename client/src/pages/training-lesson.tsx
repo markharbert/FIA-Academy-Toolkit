@@ -17,6 +17,7 @@ import { TrainingResourceIcon } from "@/components/training-resource-icon";
 import { useAuth } from "@/lib/auth";
 import { resolveLessonVideo } from "@/lib/training-lesson-video";
 import { findCurrentLessonIndex } from "@/lib/training-lesson-navigation";
+import { BunnyVideoPlayer, type BunnyPlayerHandle } from "@/components/bunny-video-player";
 
 /** Restrict resource/video URLs to http(s) only — prevents javascript: hrefs. */
 function safeHref(url: string | null | undefined): string {
@@ -144,6 +145,7 @@ export default function TrainingLessonPage() {
   const [videoCurrentTime, setVideoCurrentTime] = useState(0);
   const vimeoPlayerRef = useRef<HTMLIFrameElement>(null);
   const vimeoPlayerApiRef = useRef<Player | null>(null);
+  const bunnyPlayerRef = useRef<BunnyPlayerHandle>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const transcriptScrollContainerRef = useRef<HTMLDivElement>(null);
   const activeTranscriptWordRef = useRef<HTMLSpanElement>(null);
@@ -243,6 +245,7 @@ export default function TrainingLessonPage() {
   const video = resolveLessonVideo(lesson?.videoUrl);
   const embedUrl = video?.kind === "iframe" ? video.url : null;
   const isVimeoLesson = video?.provider === "vimeo";
+  const isBunnyLesson = video?.provider === "bunny";
   const isFileLesson = video?.kind === "file";
   const chapters = lesson?.transcriptChapters ?? [];
   const transcriptCues = lesson?.transcriptCues ?? [];
@@ -343,6 +346,8 @@ export default function TrainingLessonPage() {
     if (isVimeoLesson) {
       void vimeoPlayerApiRef.current?.setCurrentTime(startSeconds);
       vimeoPlayerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else if (isBunnyLesson) {
+      bunnyPlayerRef.current?.seek(startSeconds);
     } else if (isFileLesson && videoRef.current) {
       videoRef.current.currentTime = startSeconds;
       videoRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -755,6 +760,13 @@ export default function TrainingLessonPage() {
                       onTimeUpdate={(event) => setVideoCurrentTime(event.currentTarget.currentTime)}
                       aria-label={lesson.title}
                     />
+                  ) : isBunnyLesson ? (
+                    <BunnyVideoPlayer
+                      ref={bunnyPlayerRef}
+                      playbackEndpoint={`/api/training/lessons/${encodeURIComponent(lesson.id)}/bunny-playback`}
+                      title={lesson.title}
+                      onTimeUpdate={setVideoCurrentTime}
+                    />
                   ) : (
                     <iframe
                       ref={isVimeoLesson ? vimeoPlayerRef : undefined}
@@ -770,7 +782,7 @@ export default function TrainingLessonPage() {
             )}
             {lesson.videoUrl && !video && (user?.isAdmin || user?.role === "super_admin") && (
               <p role="alert" className="mx-auto mb-8 max-w-[780px] rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-                This video link isn't supported. Use a YouTube, Vimeo, Voomly, Wistia, MP4, or M3U8 link.
+                This video link isn't supported. Use a YouTube, Vimeo, Bunny, Voomly, Wistia, MP4, or M3U8 link.
               </p>
             )}
             <div className="mx-auto max-w-[780px]">
@@ -826,7 +838,7 @@ export default function TrainingLessonPage() {
                                 key={`${chapter.startSeconds}-${chapter.title}`}
                                 type="button"
                                 onClick={() => seekToChapter(chapter.startSeconds)}
-                                disabled={!isVimeoLesson && !isFileLesson}
+                                disabled={!isVimeoLesson && !isBunnyLesson && !isFileLesson}
                                 className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors enabled:hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60"
                               >
                                 <span className="w-10 shrink-0 font-mono text-[12px] font-semibold" style={{ color: "#2563eb" }}>

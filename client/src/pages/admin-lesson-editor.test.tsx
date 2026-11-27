@@ -81,7 +81,7 @@ describe("Admin lesson editor autosave", () => {
         const method = init?.method ?? "GET";
 
         if (method === "GET") {
-          lessonFetches += 1;
+          if (String(url).startsWith("/api/admin/lessons/lesson-1?")) lessonFetches += 1;
           return Promise.resolve(response(lesson));
         }
 

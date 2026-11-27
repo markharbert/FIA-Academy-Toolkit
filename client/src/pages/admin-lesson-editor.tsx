@@ -22,6 +22,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { buildCourseModuleTree, flattenCourseModuleTree } from "@shared/course-structure";
+import { parseBunnyVideoUrl } from "@shared/bunny-video";
+import { BunnyVideoPlayer } from "@/components/bunny-video-player";
+import { CourseBunnyMigration } from "@/components/course-bunny-migration";
 
 type Resource = {
   id: string;
@@ -83,6 +86,16 @@ type VimeoVideoPage = {
   hasMore: boolean;
 };
 
+type AdminBunnyVideo = {
+  guid: string;
+  title: string;
+  status: number;
+  url: string;
+  thumbnailUrl: string | null;
+  durationMinutes: number | null;
+};
+type AdminBunnyVideoPage = { items: AdminBunnyVideo[]; hasMore: boolean };
+
 type VimeoTranscriptTrack = {
   id: string;
   language: string;
@@ -142,8 +155,9 @@ async function apiFetch(url: string, init?: RequestInit) {
   return res.json();
 }
 
-function detectVideoProvider(url: string): "youtube" | "vimeo" | "other" | null {
+function detectVideoProvider(url: string): "youtube" | "vimeo" | "bunny" | "other" | null {
   if (!url) return null;
+  if (parseBunnyVideoUrl(url)) return "bunny";
   if (url.includes("youtube.com") || url.includes("youtu.be")) return "youtube";
   if (url.includes("vimeo.com")) return "vimeo";
   if (url.startsWith("http")) return "other";
@@ -152,6 +166,16 @@ function detectVideoProvider(url: string): "youtube" | "vimeo" | "other" | null 
 
 function VideoPreview({ url }: { url: string }) {
   const provider = detectVideoProvider(url);
+  const bunny = parseBunnyVideoUrl(url);
+
+  if (provider === "bunny" && bunny) {
+    return (
+      <BunnyVideoPlayer
+        playbackEndpoint={`/api/admin/bunny/videos/${encodeURIComponent(bunny.videoId)}/playback`}
+        title="Bunny video preview"
+      />
+    );
+  }
 
   if (provider === "youtube") {
     const videoId = url.includes("youtu.be/")
@@ -208,6 +232,22 @@ export default function AdminLessonEditorPage() {
     successTitle: string,
     successDescription: string,
   ) => {
+    if (videoProvider === "bunny") {
+      const sync = updated as LessonWithResources & { videoChaptersSynced?: boolean; videoChapterSyncMessage?: string };
+      if (sync.videoChaptersSynced === false) {
+        toast({
+          title: "Saved, but Bunny chapters didn’t sync",
+          description: sync.videoChapterSyncMessage || "Check the Bunny video and retry the chapter update.",
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({
+        title: successTitle,
+        description: successDescription.replace(/Vimeo/g, "Bunny"),
+      });
+      return;
+    }
     if (updated.vimeoChaptersSynced === false) {
       toast({
         title: "Saved, but Vimeo chapters didn’t sync",
@@ -223,6 +263,7 @@ export default function AdminLessonEditorPage() {
   const [videoUrl, setVideoUrl] = useState("");
   const [content, setContent] = useState("");
   const [isDirty, setIsDirty] = useState(false);
+  const [migrationBusy, setMigrationBusy] = useState(false);
   const [newResource, setNewResource] = useState({ name: "", url: "", subtitle: "", kind: "link" as "link" | "pdf" });
   const [editingResource, setEditingResource] = useState<Resource | null>(null);
   const [showAddResource, setShowAddResource] = useState(false);
@@ -232,6 +273,9 @@ export default function AdminLessonEditorPage() {
   const [cfDownloadFilter, setCfDownloadFilter] = useState("");
   const newResourceUrlRef = useRef<HTMLInputElement>(null);
   const [vimeoPickerOpen, setVimeoPickerOpen] = useState(false);
+  const [bunnyPickerOpen, setBunnyPickerOpen] = useState(false);
+  const [bunnyVideoSearch, setBunnyVideoSearch] = useState("");
+  const [bunnyVideoPage, setBunnyVideoPage] = useState(1);
   const [selectedVimeoFolderId, setSelectedVimeoFolderId] = useState("all");
   const [vimeoVideoPage, setVimeoVideoPage] = useState(1);
   const [vimeoFolderFilter, setVimeoFolderFilter] = useState("");
@@ -252,7 +296,7 @@ export default function AdminLessonEditorPage() {
   const [resourceToDelete, setResourceToDelete] = useState<Resource | null>(null);
   const videoProvider = detectVideoProvider(videoUrl);
 
-  const { data: lesson, isLoading } = useQuery<LessonWithResources>({
+  const { data: lesson, isLoading, refetch: refetchLesson } = useQuery<LessonWithResources>({
     queryKey: ["/api/admin/lessons", lessonId],
     queryFn: () => apiFetch(`/api/admin/lessons/${lessonId}?courseId=${encodeURIComponent(courseId)}`),
   });
@@ -335,6 +379,16 @@ export default function AdminLessonEditorPage() {
     queryFn: () => apiFetch(`/api/admin/vimeo/videos/search?q=${encodeURIComponent(debouncedVimeoVideoSearch)}&page=${vimeoVideoPage}`),
     enabled: vimeoPickerOpen && !!debouncedVimeoVideoSearch,
     staleTime: 5 * 60 * 1000,
+  });
+  const { data: bunnyVideosData, isLoading: bunnyVideosLoading, isError: bunnyVideosError, error: bunnyVideosQueryError, refetch: refetchBunnyVideos } = useQuery<AdminBunnyVideoPage>({
+    queryKey: ["/api/admin/bunny/videos", "lesson-picker", bunnyVideoPage, bunnyVideoSearch],
+    queryFn: () => {
+      const params = new URLSearchParams({ page: String(bunnyVideoPage) });
+      if (bunnyVideoSearch.trim()) params.set("search", bunnyVideoSearch.trim());
+      return apiFetch(`/api/admin/bunny/videos?${params.toString()}`);
+    },
+    enabled: bunnyPickerOpen,
+    placeholderData: (previous) => previous,
   });
   const activeVimeoVideosData = vimeoVideoSearch.trim() ? vimeoSearchData : vimeoVideosData;
   const activeVimeoVideosLoading = vimeoVideoSearch.trim()
@@ -548,11 +602,15 @@ export default function AdminLessonEditorPage() {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/lessons", lessonId] });
       queryClient.invalidateQueries({ queryKey: ["/api/training/lessons"] });
       setShowTranscriptTracks(false);
-      showVimeoChapterSyncToast(
-        updated,
-        "Fresh transcript and chapters created",
-        "The chapters are ready here and in the Vimeo player.",
-      );
+      if (videoProvider === "bunny") {
+        toast({ title: "Fresh transcript and chapters created", description: "The transcript and chapter markers are ready for members." });
+      } else {
+        showVimeoChapterSyncToast(
+          updated,
+          "Fresh transcript and chapters created",
+          "The chapters are ready here and in the Vimeo player.",
+        );
+      }
     },
     onError: (e: Error) =>
       toast({ title: "Couldn’t create fresh transcript", description: e.message, variant: "destructive" }),
@@ -654,6 +712,7 @@ export default function AdminLessonEditorPage() {
 
   // Auto-save on changes
   const handleChange = (field: "title" | "videoUrl" | "content", value: string) => {
+    if (migrationBusy) return;
     if (field === "title") setTitle(value);
     if (field === "videoUrl") setVideoUrl(value);
     if (field === "content") setContent(value);
@@ -672,6 +731,34 @@ export default function AdminLessonEditorPage() {
     handleChange("videoUrl", video.url);
     setVimeoPickerOpen(false);
     toast({ title: "Vimeo video selected", description: video.name });
+  };
+
+  const selectBunnyVideo = (video: AdminBunnyVideo) => {
+    if (video.status !== 4 || !parseBunnyVideoUrl(video.url)) return;
+    handleChange("videoUrl", video.url);
+    setBunnyPickerOpen(false);
+    toast({ title: "Bunny video selected", description: video.title });
+  };
+
+  const refreshEditorAfterMigration = async () => {
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    if (saveDrainPromiseRef.current) await saveDrainPromiseRef.current;
+    revisionRef.current += 1;
+    const result = await refetchLesson();
+    const updated = result.data;
+    if (!updated) return;
+    // Migration only changes the video. Never discard unsaved text if another
+    // admin (or the migration runner) finished a transfer in the meantime.
+    const draft = formRef.current;
+    setVideoUrl(updated.videoUrl || "");
+    formRef.current = {
+      ...draft,
+      videoUrl: updated.videoUrl || "",
+    };
+    setIsDirty(draft.title !== updated.title || draft.content !== (updated.content || ""));
+    loadedLessonIdRef.current = updated.id;
+    void queryClient.invalidateQueries({ queryKey: ["/api/admin/courses", courseId, "structure"] });
+    void queryClient.invalidateQueries({ queryKey: ["/api/training/lessons"] });
   };
 
   const selectCfDownload = (download: CfDownload) => {
@@ -693,6 +780,7 @@ export default function AdminLessonEditorPage() {
   };
 
   const navigateToLesson = async (targetLessonId: string) => {
+    if (migrationBusy) return;
     if (isNavigatingLesson) return;
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     setIsNavigatingLesson(true);
@@ -712,6 +800,11 @@ export default function AdminLessonEditorPage() {
     } finally {
       setIsNavigatingLesson(false);
     }
+  };
+
+  const setMigrationJobBusy = (busy: boolean) => {
+    if (busy && autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    setMigrationBusy(busy);
   };
 
   useEffect(() => () => {
@@ -754,6 +847,7 @@ export default function AdminLessonEditorPage() {
             onChange={(e) => handleChange("title", e.target.value)}
             className="text-lg font-semibold border-0 px-0 shadow-none focus-visible:ring-0 bg-transparent h-auto py-0"
             placeholder="Lesson title…"
+            disabled={migrationBusy}
           />
           <div className="flex items-center gap-2 mt-0.5">
             {lesson.status === "published" ? (
@@ -777,7 +871,7 @@ export default function AdminLessonEditorPage() {
             size="sm"
             variant="outline"
             onClick={saveNow}
-            disabled={saveMutation.isPending || !isDirty}
+            disabled={migrationBusy || saveMutation.isPending || !isDirty}
           >
             <Save className="h-3.5 w-3.5 mr-1.5" />
             Save
@@ -815,6 +909,7 @@ export default function AdminLessonEditorPage() {
           <Label className="flex items-center gap-1.5">
             {videoProvider === "youtube" && <Youtube className="h-4 w-4 text-red-500" />}
             {videoProvider === "vimeo" && <svg className="h-4 w-4 text-blue-500" viewBox="0 0 24 24" fill="currentColor"><path d="M23.977 6.416c-.105 2.338-1.739 5.543-4.894 9.609-3.268 4.247-6.026 6.37-8.29 6.37-1.409 0-2.578-1.294-3.553-3.881L5.322 12.7C4.603 10.113 3.834 8.817 3.01 8.817c-.178 0-.799.373-1.866 1.12L0 8.08c1.166-1.03 2.308-2.061 3.422-3.108C4.923 3.751 6.051 3.026 6.8 2.96c1.902-.192 3.08 1.11 3.492 3.87.468 2.913.793 4.72.998 5.424.554 2.507 1.165 3.758 1.833 3.758.52 0 1.293-.82 2.333-2.448 1.038-1.63 1.59-2.87 1.663-3.717.147-1.4-.406-2.099-1.663-2.099-.591 0-1.205.136-1.832.407 1.217-3.98 3.542-5.912 6.994-5.792 2.551.089 3.761 1.726 3.659 4.953z" /></svg>}
+            {videoProvider === "bunny" && <Film className="h-4 w-4 text-emerald-700" />}
             {!videoProvider && <Link className="h-4 w-4 text-muted-foreground" />}
             Video URL
           </Label>
@@ -824,6 +919,7 @@ export default function AdminLessonEditorPage() {
               value={videoUrl}
               onChange={(e) => handleChange("videoUrl", e.target.value)}
               className="min-w-0 flex-1"
+              disabled={migrationBusy}
             />
             <Button
               type="button"
@@ -837,13 +933,23 @@ export default function AdminLessonEditorPage() {
               <Film className="h-4 w-4 text-blue-500" />
               Choose Vimeo
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="shrink-0 gap-1.5"
+              disabled={migrationBusy}
+              onClick={() => { setBunnyVideoPage(1); setBunnyPickerOpen(true); }}
+            >
+              <Film className="h-4 w-4 text-emerald-700" />
+              Choose Bunny
+            </Button>
           </div>
           {videoUrl && videoProvider && (
             <div className="mt-3">
               <VideoPreview url={videoUrl} />
             </div>
           )}
-          {videoProvider === "vimeo" && (
+          {(videoProvider === "vimeo" || videoProvider === "bunny") && (
             <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -851,7 +957,9 @@ export default function AdminLessonEditorPage() {
                   <p className="text-xs text-muted-foreground">
                     {lesson.transcriptText
                       ? `Imported from ${lesson.transcriptSource || "Vimeo"}${lesson.transcriptLanguage ? ` · ${lesson.transcriptLanguage}` : ""}`
-                      : "Import captions already available for this Vimeo video."}
+                      : videoProvider === "bunny"
+                        ? "Create a fresh transcript from this Bunny video."
+                        : "Import captions already available for this Vimeo video."}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -872,14 +980,16 @@ export default function AdminLessonEditorPage() {
                       ? `Transcribing video · ${freshTranscriptProgress?.percentage ?? 0}%`
                       : "Create fresh transcript"}
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={lesson.transcriptText ? "outline" : "default"}
-                    onClick={() => setShowTranscriptTracks((shown) => !shown)}
-                  >
-                    Import Vimeo captions
-                  </Button>
+                  {videoProvider === "vimeo" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={lesson.transcriptText ? "outline" : "default"}
+                      onClick={() => setShowTranscriptTracks((shown) => !shown)}
+                    >
+                      Import Vimeo captions
+                    </Button>
+                  )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {lesson.transcriptText && (
@@ -959,8 +1069,15 @@ export default function AdminLessonEditorPage() {
           )}
         </div>
 
+        <CourseBunnyMigration
+          courseId={courseId}
+          disabled={isDirty || saveMutation.isPending}
+          onApplied={refreshEditorAfterMigration}
+          onBusyChange={setMigrationJobBusy}
+        />
+
          {/* Content */}
-         <section className="space-y-3 rounded-lg border bg-white/70 p-4">
+          <section className={`space-y-3 rounded-lg border bg-white/70 p-4 ${migrationBusy ? "pointer-events-none opacity-60" : ""}`} aria-disabled={migrationBusy}>
            <Label className="block">Lesson Content</Label>
           <RichTextEditor
             value={content}
@@ -1396,6 +1513,76 @@ export default function AdminLessonEditorPage() {
               )}
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bunnyPickerOpen} onOpenChange={setBunnyPickerOpen}>
+        <DialogContent className="w-[calc(100vw-2rem)] sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Film className="h-5 w-5 text-emerald-700" />
+              Choose a Bunny video
+            </DialogTitle>
+            <DialogDescription>
+              Select an existing finished video from the Bunny library. This does not upload or copy files.
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            value={bunnyVideoSearch}
+            aria-label="Search Bunny videos"
+            onChange={(event) => { setBunnyVideoSearch(event.target.value); setBunnyVideoPage(1); }}
+            placeholder="Search the library"
+          />
+          {bunnyVideosLoading ? (
+            <div className="space-y-2 py-3" aria-label="Loading Bunny videos">
+              {[1, 2, 3].map((item) => <div key={item} className="h-14 animate-pulse rounded-lg bg-muted" />)}
+            </div>
+          ) : bunnyVideosError ? (
+            <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm">
+              <p className="text-destructive">{bunnyVideosQueryError instanceof Error ? bunnyVideosQueryError.message : "Couldn’t load Bunny videos."}</p>
+              <Button type="button" size="sm" variant="outline" className="mt-3" onClick={() => void refetchBunnyVideos()}>Try again</Button>
+            </div>
+          ) : (bunnyVideosData?.items ?? []).length === 0 ? (
+            <div className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+              No videos found in this Bunny library.
+            </div>
+          ) : (
+            <div className="max-h-[55vh] space-y-2 overflow-y-auto pr-1">
+              {(bunnyVideosData?.items ?? []).map((video) => {
+                const ready = video.status === 4 && !!parseBunnyVideoUrl(video.url);
+                return (
+                  <button
+                    key={video.guid}
+                    type="button"
+                    disabled={!ready || migrationBusy}
+                    className="flex w-full items-center gap-3 rounded-lg border p-2.5 text-left transition-colors hover:bg-muted/50 disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => selectBunnyVideo(video)}
+                  >
+                    {video.thumbnailUrl ? (
+                      <img src={video.thumbnailUrl} alt="" className="h-12 w-20 shrink-0 rounded object-cover bg-muted" loading="lazy" />
+                    ) : (
+                      <div className="flex h-12 w-20 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground"><Film className="h-5 w-5" /></div>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium">{video.title}</span>
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {ready ? "Finished · ready to select" : video.status === 4 ? "Video link unavailable" : "Still processing"}
+                        {video.durationMinutes != null ? ` · ${video.durationMinutes} min` : ""}
+                      </span>
+                    </span>
+                    <Badge variant={ready ? "secondary" : "outline"}>{ready ? "Ready" : "Unavailable"}</Badge>
+                  </button>
+                );
+              })}
+              <div className="flex items-center justify-between border-t pt-3">
+                <Button type="button" size="sm" variant="outline" disabled={bunnyVideoPage <= 1 || bunnyVideosLoading}
+                  onClick={() => setBunnyVideoPage((page) => Math.max(1, page - 1))}>Previous</Button>
+                <span className="text-xs text-muted-foreground">Page {bunnyVideoPage}</span>
+                <Button type="button" size="sm" variant="outline" disabled={!bunnyVideosData?.hasMore || bunnyVideosLoading}
+                  onClick={() => setBunnyVideoPage((page) => page + 1)}>Next</Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

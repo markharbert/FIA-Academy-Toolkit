@@ -2312,6 +2312,19 @@ export const courseLessons = pgTable("course_lessons", {
   updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
 export type LessonTranscriptCue = { startSeconds: number; text: string };
+export const courseVideoMigrations = pgTable("course_video_migrations", {
+  lessonId: varchar("lesson_id").primaryKey().references(() => courseLessons.id, { onDelete: "cascade" }),
+  courseId: varchar("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
+  sourceUrl: text("source_url").notNull(),
+  libraryId: text("library_id").notNull(),
+  collectionId: text("collection_id"),
+  bunnyId: text("bunny_id"),
+  transferTitle: text("transfer_title").notNull(),
+  status: text("status").notNull().default("pending"),
+  error: text("error"),
+  progress: integer("progress").notNull().default(0),
+  updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
 export type LessonChapter = { startSeconds: number; title: string };
 export type CourseLesson = typeof courseLessons.$inferSelect;
 export type InsertCourseLesson = typeof courseLessons.$inferInsert;
