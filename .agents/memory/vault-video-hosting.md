@@ -9,6 +9,12 @@ For Vault Manager hosting, the user said: "We're not going to be using Vimeo." T
 
 **How to apply:** Use Bunny Stream for new Vault Manager videos. Retain legacy Vimeo playback until existing videos have been migrated; replacing the upload workflow must not break existing replays.
 
+The user also wants course lesson videos moved from Vimeo to Bunny, not only Vault Manager replays.
+
+**Why:** The user stated that courses are switching away from Vimeo and asked about transferring each course’s videos and replacing their lesson links.
+
+**How to apply:** Treat course migration as part of the Bunny hosting direction. A feasibility discussion is not authorization to transfer videos or replace lesson links; obtain approval before running a migration.
+
 Keep Bunny's direct-URL protections enabled. Server-side audio extraction needs the Bunny player referrer, even when the returned HLS playlist has no CDN token authentication.
 
 **Why:** A real upload completed and embedded playback worked, but the same HLS playlist returned HTTP 403 to a server decoder without a referrer. Sending the player referrer allowed decoding without weakening library security.
