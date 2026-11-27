@@ -50,6 +50,7 @@ import { formatTranscriptParagraphs } from "@shared/transcript-format";
 import { resolveEmailLogoPath } from "./email-assets";
 import { registerWorkspaceRoutes, listAvailableWorkspaces, defaultWorkspaceOwner, validInviteForEmail, workspaceInviteReturnPath } from "./workspaces";
 import OpenAI from "openai";
+import { readCfButtonEmail, receiveCfButtonLogin } from "./cf-button-login";
 import {
   verifyCfWebhookSignature,
   generateCfSsoUrl,
@@ -725,12 +726,16 @@ export async function registerRoutes(
     handler: (_req: Request, res: Response) => {
       const APP_BASE_URL = process.env.APP_BASE_URL || "https://toolkit.fearlessmarketinglab.com";
       // For GET redirect errors, land on the cf-login page in error state
-      if (_req.method === "POST") {
+      if (_req.method === "POST" && _req.path !== "/api/auth/cf-login-button") {
         return res.status(429).json({ success: false, error: "rate_limited" });
       }
       res.redirect(`${APP_BASE_URL}/cf-login?error=rate_limited`);
     },
   });
+
+  // Top-level form POST from the CF members page: no email in the URL.
+  // This saves only a short-lived handoff; it does not grant access.
+  app.post("/api/auth/cf-login-button", cfLoginLimiter, receiveCfButtonLogin);
 
   // GET: redirect to the /cf-login intermediary page (keeps CF button URL unchanged)
   //
@@ -761,9 +766,10 @@ export async function registerRoutes(
   // via the CF API, then creates a session. If the user does not yet have a local
   // account but IS enrolled, one is auto-provisioned.
   app.post("/api/auth/cf-login-ajax", cfLoginLimiter, async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
     try {
-      const { email: rawEmail } = req.body;
-      const email = (rawEmail || "").trim().toLowerCase();
+      const rawEmail = req.body?.email || readCfButtonEmail(req.session.cfButtonLogin);
+      const email = typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
 
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ success: false, error: "missing_email" });

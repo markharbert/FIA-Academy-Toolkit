@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import logoImage from "@assets/image_1788559097620.png";
-import { apiRequest } from "@/lib/queryClient";
 
 type Stage = "verifying" | "success" | "error";
 
@@ -59,10 +58,14 @@ export default function CfLoginPage() {
     if (immediateError) {
       // Already errored before reaching this page (e.g. missing email)
       handleResult({ success: false, error: immediateError });
-    } else if (!email) {
-      handleResult({ success: false, error: "missing_email" });
     } else {
-      apiRequest("POST", "/api/auth/cf-login-ajax", { email })
+      // A form handoff keeps the email in the server session, not the address bar.
+      fetch("/api/auth/cf-login-ajax", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(email ? { email } : {}),
+      })
         .then(async (res) => {
           const data = await res.json().catch(() => ({}));
           handleResult({ success: data.success === true, error: data.error });

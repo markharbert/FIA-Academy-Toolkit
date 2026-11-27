@@ -7,6 +7,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useLocation } from "wouter";
 import { useAuth } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
+import { CfButtonSetup } from "@/components/cf-button-setup";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -577,23 +578,11 @@ function CfIntegrationTab() {
             ClickFunnels One-Click Login
           </CardTitle>
           <CardDescription>
-            Paste this URL into any ClickFunnels button. CF automatically fills in each member's email address.
+            Add a members-area button without a copyable email login link.
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center gap-2">
-            <code className="flex-1 text-xs bg-muted px-3 py-2.5 rounded font-mono break-all">
-              {`${window.location.origin}/api/auth/cf-magic?email={{contact.email_address}}`}
-            </code>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => handleCopy(`${window.location.origin}/api/auth/cf-magic?email={{contact.email_address}}`, "Login URL")}
-              data-testid="button-copy-cf-login-url"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </Button>
-          </div>
+          <CfButtonSetup />
         </CardContent>
       </Card>
 
