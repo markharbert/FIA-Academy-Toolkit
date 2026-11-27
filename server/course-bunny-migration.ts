@@ -3,6 +3,8 @@ import { bunnyEmbedUrl } from "../shared/bunny-video";
 import { extractVimeoVideoId, getVimeoVideoDownload } from "./vimeo";
 
 export type MigrationJob = {
+  sourceOnly?: boolean;
+  publishWhenReady?: boolean;
   lessonId: string; courseId: string; sourceUrl: string; libraryId: string;
   collectionId: string | null; bunnyId: string | null; transferTitle: string;
   status: string; error: string | null; progress: number;

@@ -10,6 +10,7 @@ import { configureEmailSender } from "./email-sendgrid";
 import { startYouTubeAnalyticsScheduler } from "./youtubeAnalyticsScheduler";
 import { startCfMembershipReconciliationScheduler } from "./cfMembershipReconciliation";
 import { startTrainingReplayTranscriptWorker } from "./trainingReplayTranscriptWorker";
+import { startCourseBunnyImportWorker } from "./course-bunny-worker";
 import { startCfRecurringRevenueScheduler } from "./clickfunnels";
 import { db as startupDb, pool } from "./db";
 import { sql, eq, and } from "drizzle-orm";
@@ -1154,6 +1155,7 @@ async function runStartupMigrations() {
           startYouTubeAnalyticsScheduler();
           startCfMembershipReconciliationScheduler();
           startTrainingReplayTranscriptWorker();
+          startCourseBunnyImportWorker();
 
           // Backfill DMO streak cache for existing users who have never had it
           // computed. It stays detached so it cannot block a healthy server.

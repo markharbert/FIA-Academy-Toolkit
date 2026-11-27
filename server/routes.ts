@@ -3,7 +3,10 @@ import { registerBunnyRoutes } from "./bunny-routes";
 import { registerCourseBunnyRoutes } from "./course-bunny-routes";
 import { withCourseMigrationLock } from "./course-bunny-repository";
 import { saveCourseAfterBunnySync, syncStoredCourseBunnyNames } from "./course-bunny-names";
-import { BunnyError } from "./bunny";
+import { enqueueImportedCourseVideo, assertCourseVideosReady } from "./course-bunny-imports";
+import { wakeCourseBunnyImportWorker } from "./course-bunny-worker";
+import type { PoolClient } from "pg";
+import { BunnyError, bunnyConfiguration } from "./bunny";
 import { bunnyEmbedUrl } from "../shared/bunny-video";
 import { requireConfiguredBunnyReference } from "./bunny";
 import { parseBunnyVideoUrl } from "../shared/bunny-video";
@@ -424,7 +427,7 @@ export async function registerRoutes(
   );
 
   registerExtensionAuthRoutes(app, requireAuth);
-  registerCourseBunnyRoutes(app, requireAdmin);
+  registerCourseBunnyRoutes(app, requireAdmin, () => void wakeCourseBunnyImportWorker());
   registerBunnyRoutes(app, {
     requireAdmin,
     getReplay: (id) => storage.getTrainingReplay(id),
@@ -2235,6 +2238,7 @@ export async function registerRoutes(
     parentModuleId: string | null,
     sortOrder: number,
     result: CfImportResult,
+    importClient?: PoolClient,
   ) {
     const extId = `cf-section-${node.cfId}`;
     let moduleId: string;
@@ -2265,8 +2269,8 @@ export async function registerRoutes(
 
     let childSort = 0;
     for (const child of node.children) {
-      if (child.type === "module") await importModuleNode(child, courseId, moduleId, childSort++, result);
-      else await importLessonNode(child, courseId, moduleId, childSort++, result);
+      if (child.type === "module") await importModuleNode(child, courseId, moduleId, childSort++, result, importClient);
+      else await importLessonNode(child, courseId, moduleId, childSort++, result, importClient);
     }
   }
 
@@ -2277,42 +2281,42 @@ export async function registerRoutes(
     moduleId: string,
     sortOrder: number,
     result: CfImportResult,
+    importClient?: PoolClient,
   ) {
     const extId = `cf-lesson-${node.cfId}`;
     const existing = await storage.getCourseLessonByExternalId(courseId, extId);
     const videoUrl = node.videoUrl ? extractVimeoUrl(node.videoUrl) : null;
     if (existing) {
-      const updates: { title?: string; slug?: string; videoUrl?: string; content?: string; } = {};
+      const updates: { title?: string; slug?: string; content?: string; } = {};
       if (existing.title !== node.title) {
         updates.title = node.title;
         updates.slug = await uniqueLessonSlug(moduleId, node.title, existing.id);
       }
-      // Never replace an existing admin-entered video URL; re-imports only fill
-      // missing video fields with a newly discovered ClickFunnels Vimeo URL.
-      if (videoUrl && !existing.videoUrl) {
-        updates.videoUrl = videoUrl;
-        result.videosImported++;
-      } else if (videoUrl) {
-        result.videosSkipped++;
-      } else {
-        result.videosUnavailable++;
-      }
       if (node.content && !existing.content) updates.content = node.content;
       if (Object.keys(updates).length) await storage.updateCourseLesson(existing.id, updates as any);
+      const source = existing.videoUrl && extractVimeoVideoId(existing.videoUrl) ? existing.videoUrl : videoUrl;
+      if (source && (!existing.videoUrl || extractVimeoVideoId(existing.videoUrl))) {
+        await enqueueImportedCourseVideo(courseId, existing.id, source, false, importClient);
+        result.videosImported++;
+      } else if (source) result.videosSkipped++;
+      else result.videosUnavailable++;
       result.updated++;
     } else {
-      await storage.createCourseLesson({
+      const created = await storage.createCourseLesson({
         courseId,
         moduleId,
         title: node.title,
         slug: await uniqueLessonSlug(moduleId, node.title),
-        status: node.published ? "published" : "draft",
+        status: videoUrl ? "draft" : node.published ? "published" : "draft",
         sortOrder,
         externalId: extId,
-        videoUrl,
+        videoUrl: null,
         content: node.content || null,
       } as any);
-      if (videoUrl) result.videosImported++;
+      if (videoUrl) {
+        await enqueueImportedCourseVideo(courseId, created.id, videoUrl, node.published, importClient);
+        result.videosImported++;
+      }
       else result.videosUnavailable++;
       result.created++;
     }
@@ -2399,6 +2403,9 @@ export async function registerRoutes(
       if (!destination?.type) return res.status(400).json({ message: "destination.type is required" });
       if (!["new", "existing", "training-library"].includes(destination.type)) {
         return res.status(400).json({ message: "Unsupported import destination." });
+      }
+      if (destination.type !== "training-library" && !bunnyConfiguration().configured) {
+        return res.status(503).json({ message: "Configure Bunny Stream before importing a course. Its Vimeo videos will be copied to Bunny automatically." });
       }
 
       let importTree = filteredTree;
@@ -2487,6 +2494,7 @@ export async function registerRoutes(
       }
 
       // Append after existing modules
+      if (courseName.length > 255) return res.status(400).json({ message: "Shorten the course name to 255 characters or fewer so its Bunny folder can match exactly." });
       const existingModules = await storage.getCourseModules(targetCourseId);
       let sortIdx = existingModules.length > 0 ? Math.max(...existingModules.map(m => m.sortOrder)) + 1 : 0;
 
@@ -2503,6 +2511,7 @@ export async function registerRoutes(
       const topModules = importRoots.filter(n => n.type === "module");
       const looseRootLessons = importRoots.filter(n => n.type === "lesson");
 
+      const imported = await withCourseMigrationLock(targetCourseId, async importClient => {
       if (looseRootLessons.length > 0) {
         const bonusMod = await storage.createCourseModule({
           courseId: targetCourseId,
@@ -2514,15 +2523,18 @@ export async function registerRoutes(
         });
         importResult.created++;
         for (let i = 0; i < looseRootLessons.length; i++) {
-          await importLessonNode(looseRootLessons[i], targetCourseId, bonusMod.id, i, importResult);
+          await importLessonNode(looseRootLessons[i], targetCourseId, bonusMod.id, i, importResult, importClient);
         }
         importResult.wrappedLessons = looseRootLessons.length;
       }
 
       // Import top-level modules recursively
       for (const node of topModules) {
-        await importModuleNode(node, targetCourseId, null, sortIdx++, importResult);
+        await importModuleNode(node, targetCourseId, null, sortIdx++, importResult, importClient);
       }
+      return true;
+      });
+      if (imported === null) return res.status(409).json({ message: "This course is processing videos. Retry importing in a moment; existing progress is preserved." });
 
       // Audit log
       await storage.createAuditLog({
@@ -2533,6 +2545,7 @@ export async function registerRoutes(
         userAgent: req.get("user-agent") || null,
       });
 
+       void wakeCourseBunnyImportWorker();
        res.json({ destination: "course", ...importResult, courseId: targetCourseId, courseName });
     } catch (err: any) {
       console.error("[CF Import] execute:", err?.message);
@@ -13686,6 +13699,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     try {
       const parsed = courseUpdateSchema.safeParse(req.body);
       if (!parsed.success) return validationError(res, parsed.error);
+      if (parsed.data.status === "published") await assertCourseVideosReady(req.params.id);
       const updates = {
         ...parsed.data,
         ...(parsed.data.title ? { slug: await uniqueCourseSlug(parsed.data.title, req.params.id) } : {}),
@@ -13883,14 +13897,21 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       }
       const existingLesson = await storage.getCourseLesson(req.params.id);
       if (!existingLesson) return res.status(404).json({ message: "Not found" });
-      const lesson = updates.videoUrl === undefined
+      const lesson = updates.videoUrl === undefined && updates.status === undefined
         ? await storage.updateCourseLesson(req.params.id, updates)
         : await withCourseMigrationLock(existingLesson.courseId, async client => {
-          const migrated = await client.query("SELECT source_url,library_id,bunny_id FROM course_video_migrations WHERE lesson_id=$1 AND status='completed'", [req.params.id]);
+          if (updates.status === "published") {
+            const pending = await client.query("SELECT 1 FROM course_video_migrations WHERE lesson_id=$1 AND status<>'completed'", [req.params.id]);
+            if (pending.rows.length) throw new BunnyError("This lesson's Bunny video is not ready. Wait for processing or retry the failed import before publishing.", 409);
+          }
+          if (updates.status !== undefined) {
+            await client.query("UPDATE course_video_migrations SET publish_when_ready=false WHERE lesson_id=$1", [req.params.id]);
+          }
+          const migrated = await client.query("SELECT source_url,source_only,library_id,bunny_id FROM course_video_migrations WHERE lesson_id=$1 AND status='completed'", [req.params.id]);
           const job = migrated.rows[0];
           const current = await storage.getCourseLesson(req.params.id);
-          if (job?.bunny_id && updates.videoUrl === job.source_url && current?.videoUrl === bunnyEmbedUrl(job.library_id, job.bunny_id)) {
-            throw new BunnyError("This lesson was migrated to Bunny. Reload the editor before saving, or use Restore Vimeo in the migration manager.", 409);
+          if (job?.bunny_id && (updates.videoUrl === job.source_url || (job.source_only && updates.videoUrl === null)) && current?.videoUrl === bunnyEmbedUrl(job.library_id, job.bunny_id)) {
+            throw new BunnyError("This lesson now uses Bunny. Reload the editor before saving its video.", 409);
           }
           return storage.updateCourseLesson(req.params.id, updates);
         });

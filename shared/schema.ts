@@ -2313,6 +2313,8 @@ export const courseLessons = pgTable("course_lessons", {
 });
 export type LessonTranscriptCue = { startSeconds: number; text: string };
 export const courseVideoMigrations = pgTable("course_video_migrations", {
+  sourceOnly: boolean("source_only").notNull().default(false),
+  publishWhenReady: boolean("publish_when_ready").notNull().default(false),
   lessonId: varchar("lesson_id").primaryKey().references(() => courseLessons.id, { onDelete: "cascade" }),
   courseId: varchar("course_id").notNull().references(() => courses.id, { onDelete: "cascade" }),
   sourceUrl: text("source_url").notNull(),

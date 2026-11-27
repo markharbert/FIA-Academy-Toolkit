@@ -5,7 +5,7 @@ import { BunnyStream, BunnyError, bunnyConfiguration, requireConfiguredBunnyRefe
 import { extractVimeoVideoId } from "./vimeo";
 import { bunnyEmbedUrl } from "../shared/bunny-video";
 import { advanceCourseVideoMigration } from "./course-bunny-migration";
-import { ensureCourseBunnyMigrations, mapMigration, saveMigration, withCourseMigrationLock } from "./course-bunny-repository";
+import { attachCourseBunnyVideo, ensureCourseBunnyMigrations, mapMigration, saveMigration, withCourseMigrationLock } from "./course-bunny-repository";
 
 export async function courseMigrationSummary(courseId: string) {
   await ensureCourseBunnyMigrations();
@@ -27,7 +27,7 @@ export async function courseMigrationSummary(courseId: string) {
   };
 }
 
-export function registerCourseBunnyRoutes(app: Express, requireAdmin: RequestHandler) {
+export function registerCourseBunnyRoutes(app: Express, requireAdmin: RequestHandler, wake: () => unknown = () => {}) {
   const base = "/api/admin/courses/:id/bunny-migration";
   const handler = (fn: (req: any, res: any) => Promise<unknown>): RequestHandler => (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -61,31 +61,22 @@ export function registerCourseBunnyRoutes(app: Express, requireAdmin: RequestHan
     res.json(await courseMigrationSummary(req.params.id));
   }));
   app.post(`${base}/:lessonId/retry`, requireAdmin, handler(async (req, res) => {
-    await withCourseMigrationLock(req.params.id, async client => {
+    const changed = await withCourseMigrationLock(req.params.id, async client => {
       const result = await client.query(`UPDATE course_video_migrations m
         SET status=CASE WHEN bunny_id IS NOT NULL THEN 'processing' ELSE 'pending' END,error=NULL,updated_at=NOW()
         FROM course_lessons l WHERE m.lesson_id=$1 AND m.course_id=$2 AND l.id=m.lesson_id
-        AND l.video_url=m.source_url AND m.status IN ('failed','conflict','restored') RETURNING m.lesson_id`,
+        AND (l.video_url=m.source_url OR (m.source_only=true AND l.video_url IS NULL))
+        AND m.status IN ('failed','conflict','restored') RETURNING m.lesson_id`,
         [req.params.lessonId, req.params.id]);
       if (!result.rowCount) throw new BunnyError("This transfer cannot be retried because its lesson video changed or it is still active.", 409);
+      return true;
     });
+    if (changed === null) throw new BunnyError("Video processing is busy. Retry in a moment.", 409);
+    wake();
     res.json(await courseMigrationSummary(req.params.id));
   }));
   app.post(`${base}/:lessonId/restore`, requireAdmin, handler(async (req, res) => {
-    await withCourseMigrationLock(req.params.id, async client => {
-      await client.query("BEGIN");
-      try {
-        const result = await client.query("SELECT * FROM course_video_migrations WHERE lesson_id=$1 AND course_id=$2 FOR UPDATE", [req.params.lessonId, req.params.id]);
-        if (!result.rows[0]?.bunny_id) throw new BunnyError("No migrated video to restore.", 404);
-        const job = mapMigration(result.rows[0]);
-        const restored = await client.query("UPDATE course_lessons SET video_url=$3,updated_at=NOW() WHERE id=$1 AND video_url=$2 RETURNING id",
-          [job.lessonId, bunnyEmbedUrl(job.libraryId, job.bunnyId!), job.sourceUrl]);
-        if (!restored.rowCount) throw new BunnyError("The lesson video changed. It was not overwritten.", 409);
-        await client.query("UPDATE course_video_migrations SET status='restored',error=NULL,updated_at=NOW() WHERE lesson_id=$1", [job.lessonId]);
-        await client.query("COMMIT");
-      } catch (error) { await client.query("ROLLBACK"); throw error; }
-    });
-    res.json(await courseMigrationSummary(req.params.id));
+    throw new BunnyError("Restoring Vimeo is no longer supported. Course video imports use Bunny.", 410);
   }));
   // Same admin-only policy as existing course lesson content until member rollout.
   app.get("/api/training/lessons/:id/bunny-playback", requireAdmin, handler(async (req, res) => {
@@ -117,15 +108,7 @@ export async function advanceCourseMigration(courseId: string) {
       courseCollectionId: details.rows[0].collection_id || undefined,
       chapters: details.rows[0].transcript_chapters || [],
       save: patch => saveMigration(client, job, patch),
-      apply: async url => {
-        // Idempotent completion after a crash between applying the URL and saving job status.
-        const current = await client.query("SELECT video_url FROM course_lessons WHERE id=$1", [job.lessonId]);
-        if (current.rows[0]?.video_url === url) return true;
-        // Only video_url changes; content/resources/progress are never rewritten.
-        const saved = await client.query(`UPDATE course_lessons SET video_url=$3,updated_at=NOW()
-          WHERE id=$1 AND video_url=$2 RETURNING id`, [job.lessonId, job.sourceUrl, url]);
-        return !!saved.rowCount;
-      },
+      apply: url => attachCourseBunnyVideo(client, job, url),
     });
   });
 }

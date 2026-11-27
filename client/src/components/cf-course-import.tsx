@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { CourseVideoImportStatus } from "@/components/course-video-import-status";
 import {
   Loader2,
   ChevronDown,
@@ -1241,7 +1242,7 @@ export function CourseImportCard() {
               <CheckCircle2 className="h-4 w-4 text-emerald-500 flex-shrink-0 mt-0.5" />
               <div className="space-y-1 min-w-0">
                 <p className="text-sm font-medium text-emerald-800 dark:text-emerald-200">
-                  Import complete
+                  {importResult.destination === "course" ? "Course structure imported" : "Import complete"}
                 </p>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">
                   Created{" "}
@@ -1285,7 +1286,7 @@ export function CourseImportCard() {
                  </p>
                 <p className="text-xs text-muted-foreground">
                   Videos:{" "}
-                  <span className="font-medium">{importResult.videosImported}</span> imported
+                  <span className="font-medium">{importResult.videosImported}</span> {importResult.destination === "course" ? "queued for Bunny" : "imported"}
                   {importResult.videosSkipped > 0 && (
                     <>
                       {" "}
@@ -1316,6 +1317,7 @@ export function CourseImportCard() {
                 )}
               </div>
             </div>
+            {importResult.destination === "course" && importResult.courseId && <CourseVideoImportStatus courseId={importResult.courseId} />}
             <div className="flex items-center gap-2">
               <Button
                 size="sm"

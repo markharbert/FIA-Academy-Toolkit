@@ -24,7 +24,7 @@ import {
 import { buildCourseModuleTree, flattenCourseModuleTree } from "@shared/course-structure";
 import { parseBunnyVideoUrl } from "@shared/bunny-video";
 import { BunnyVideoPlayer } from "@/components/bunny-video-player";
-import { CourseBunnyMigration } from "@/components/course-bunny-migration";
+import { CourseVideoImportStatus } from "@/components/course-video-import-status";
 
 type Resource = {
   id: string;
@@ -514,7 +514,7 @@ export default function AdminLessonEditorPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: data.title,
-          videoUrl: data.videoUrl || null,
+          ...(data.videoUrl !== (lesson?.videoUrl || "") ? { videoUrl: data.videoUrl || null } : {}),
           content: data.content || null,
         }),
       }),
@@ -712,7 +712,7 @@ export default function AdminLessonEditorPage() {
 
   // Auto-save on changes
   const handleChange = (field: "title" | "videoUrl" | "content", value: string) => {
-    if (migrationBusy) return;
+    if (migrationBusy && field === "videoUrl") return;
     if (field === "title") setTitle(value);
     if (field === "videoUrl") setVideoUrl(value);
     if (field === "content") setContent(value);
@@ -746,7 +746,7 @@ export default function AdminLessonEditorPage() {
     revisionRef.current += 1;
     const result = await refetchLesson();
     const updated = result.data;
-    if (!updated) return;
+    if (!updated || loadedLessonIdRef.current !== lessonId) return;
     // Migration only changes the video. Never discard unsaved text if another
     // admin (or the migration runner) finished a transfer in the meantime.
     const draft = formRef.current;
@@ -756,6 +756,9 @@ export default function AdminLessonEditorPage() {
       videoUrl: updated.videoUrl || "",
     };
     setIsDirty(draft.title !== updated.title || draft.content !== (updated.content || ""));
+    if (draft.title !== updated.title || draft.content !== (updated.content || "")) {
+      autoSaveTimer.current = setTimeout(() => void saveCurrentDraft(revisionRef.current), 2000);
+    }
     loadedLessonIdRef.current = updated.id;
     void queryClient.invalidateQueries({ queryKey: ["/api/admin/courses", courseId, "structure"] });
     void queryClient.invalidateQueries({ queryKey: ["/api/training/lessons"] });
@@ -780,7 +783,6 @@ export default function AdminLessonEditorPage() {
   };
 
   const navigateToLesson = async (targetLessonId: string) => {
-    if (migrationBusy) return;
     if (isNavigatingLesson) return;
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     setIsNavigatingLesson(true);
@@ -803,7 +805,6 @@ export default function AdminLessonEditorPage() {
   };
 
   const setMigrationJobBusy = (busy: boolean) => {
-    if (busy && autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
     setMigrationBusy(busy);
   };
 
@@ -847,7 +848,6 @@ export default function AdminLessonEditorPage() {
             onChange={(e) => handleChange("title", e.target.value)}
             className="text-lg font-semibold border-0 px-0 shadow-none focus-visible:ring-0 bg-transparent h-auto py-0"
             placeholder="Lesson title…"
-            disabled={migrationBusy}
           />
           <div className="flex items-center gap-2 mt-0.5">
             {lesson.status === "published" ? (
@@ -871,7 +871,7 @@ export default function AdminLessonEditorPage() {
             size="sm"
             variant="outline"
             onClick={saveNow}
-            disabled={migrationBusy || saveMutation.isPending || !isDirty}
+            disabled={saveMutation.isPending || !isDirty}
           >
             <Save className="h-3.5 w-3.5 mr-1.5" />
             Save
@@ -915,24 +915,12 @@ export default function AdminLessonEditorPage() {
           </Label>
           <div className="flex gap-2">
             <Input
-              placeholder="https://youtube.com/watch?v=... or https://vimeo.com/..."
+              placeholder="Choose a ready video from Bunny"
               value={videoUrl}
               onChange={(e) => handleChange("videoUrl", e.target.value)}
               className="min-w-0 flex-1"
               disabled={migrationBusy}
             />
-            <Button
-              type="button"
-              variant="outline"
-              className="shrink-0 gap-1.5"
-              onClick={() => {
-                setVimeoFolderFilter("");
-                setVimeoPickerOpen(true);
-              }}
-            >
-              <Film className="h-4 w-4 text-blue-500" />
-              Choose Vimeo
-            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1069,15 +1057,15 @@ export default function AdminLessonEditorPage() {
           )}
         </div>
 
-        <CourseBunnyMigration
+        <CourseVideoImportStatus
           courseId={courseId}
-          disabled={isDirty || saveMutation.isPending}
+          lessonId={lessonId}
           onApplied={refreshEditorAfterMigration}
           onBusyChange={setMigrationJobBusy}
         />
 
          {/* Content */}
-          <section className={`space-y-3 rounded-lg border bg-white/70 p-4 ${migrationBusy ? "pointer-events-none opacity-60" : ""}`} aria-disabled={migrationBusy}>
+          <section className="space-y-3 rounded-lg border bg-white/70 p-4">
            <Label className="block">Lesson Content</Label>
           <RichTextEditor
             value={content}

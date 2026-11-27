@@ -15,6 +15,12 @@ The user also wants course lesson videos moved from Vimeo to Bunny, not only Vau
 
 **How to apply:** Treat course migration as part of the Bunny hosting direction. A feasibility discussion is not authorization to transfer videos or replace lesson links; obtain approval before running a migration.
 
+ClickFunnels **course imports** should automatically copy their Vimeo videos into Bunny, organize/name them for the course, and attach the Bunny versions. Do not add a separate lesson-level migration panel or a way to restore Vimeo.
+
+**Why:** The user clarified that they are retiring Vimeo and want video transfer to be part of recreating a course, not a separate migration task.
+
+**How to apply:** Treat Vimeo as the source for this import workflow, not its finished playback provider. Report unavailable sources and failed copies clearly; preserve completed Bunny videos on re-import.
+
 Course video titles in Bunny should be the course name followed by the lesson name, for example `Launch — Welcome to The Family`. This naming change is **in Bunny only**, not in Toolkit course or lesson names.
 
 **Why:** The user wants imported videos easy to find in Bunny and explicitly clarified that Toolkit names must stay unchanged.

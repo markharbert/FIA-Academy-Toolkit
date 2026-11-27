@@ -4,13 +4,11 @@ import type { MigrationJob } from "./course-bunny-migration";
 
 let schemaReady: Promise<unknown> | undefined;
 export function ensureCourseBunnyMigrations() {
-  return schemaReady ||= pool.query(`CREATE TABLE IF NOT EXISTS course_video_migrations (
-    lesson_id varchar PRIMARY KEY REFERENCES course_lessons(id) ON DELETE CASCADE,
-    course_id varchar NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
-    source_url text NOT NULL, library_id text NOT NULL, collection_id text, bunny_id text,
-    transfer_title text NOT NULL, status text NOT NULL DEFAULT 'pending',
-    error text, progress integer NOT NULL DEFAULT 0, updated_at timestamp NOT NULL DEFAULT NOW()
-  )`).catch(error => { schemaReady = undefined; throw error; });
+  // Schema is declared in shared/schema.ts and applied to production by Publish.
+  // Runtime code only verifies availability; it never changes production schema.
+  return schemaReady ||= pool.query(
+    "SELECT lesson_id,source_only,publish_when_ready FROM course_video_migrations LIMIT 0",
+  ).catch(error => { schemaReady = undefined; throw error; });
 }
 
 export function mapMigration(row: any): MigrationJob {
@@ -18,6 +16,8 @@ export function mapMigration(row: any): MigrationJob {
     lessonId: row.lesson_id, courseId: row.course_id, sourceUrl: row.source_url,
     libraryId: row.library_id, collectionId: row.collection_id, bunnyId: row.bunny_id,
     transferTitle: row.transfer_title, status: row.status, error: row.error, progress: row.progress,
+    sourceOnly: row.source_only || false,
+    publishWhenReady: row.publish_when_ready || false,
   };
 }
 
@@ -45,4 +45,14 @@ export async function saveMigration(client: PoolClient, job: MigrationJob, patch
   const next = { ...job, ...patch };
   await client.query(`UPDATE course_video_migrations SET collection_id=$2,bunny_id=$3,status=$4,error=$5,progress=$6,updated_at=NOW() WHERE lesson_id=$1`,
     [job.lessonId, next.collectionId, next.bunnyId, next.status, next.error, next.progress]);
+}
+
+export async function attachCourseBunnyVideo(client: PoolClient, job: MigrationJob, url: string) {
+  const current = await client.query("SELECT video_url FROM course_lessons WHERE id=$1", [job.lessonId]);
+  if (current.rows[0]?.video_url === url) return true;
+  const saved = await client.query(`UPDATE course_lessons SET video_url=$3,updated_at=NOW(),
+    status=CASE WHEN $5::boolean AND status='draft' THEN 'published' ELSE status END
+    WHERE id=$1 AND (video_url=$2 OR ($4::boolean AND video_url IS NULL)) RETURNING id`,
+  [job.lessonId, job.sourceUrl, url, job.sourceOnly || false, job.publishWhenReady || false]);
+  return !!saved.rowCount;
 }

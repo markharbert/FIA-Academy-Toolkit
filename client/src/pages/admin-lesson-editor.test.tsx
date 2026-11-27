@@ -81,6 +81,7 @@ describe("Admin lesson editor autosave", () => {
         const method = init?.method ?? "GET";
 
         if (method === "GET") {
+          if (String(url).endsWith("/bunny-migration")) return Promise.resolve(response({ configured: true, lessons: [] }));
           if (String(url).startsWith("/api/admin/lessons/lesson-1?")) lessonFetches += 1;
           return Promise.resolve(response(lesson));
         }
