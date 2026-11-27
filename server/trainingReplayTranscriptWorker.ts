@@ -14,6 +14,7 @@ import {
 import { generateLessonChapters, generateReplayMetadata, transcribeAudioWithTimestamps } from "./ai";
 import { formatTranscriptParagraphs } from "@shared/transcript-format";
 import { startTrainingReplayTranscriptIndexWorker } from "./trainingReplayTranscriptIndex";
+import { getImportedVideoTranscript, withAutomaticTranscriptionSlot } from "./imported-video-transcription";
 
 const VIDEO_CONCURRENCY = 2;
 const GEMINI_CONCURRENCY = 3;
@@ -24,22 +25,6 @@ const UPLOADS_DIR = path.join(process.cwd(), "uploads");
 
 let started = false;
 let activeVideos = 0;
-let geminiActive = 0;
-const geminiWaiters: Array<() => void> = [];
-
-async function withGeminiSlot<T>(work: () => Promise<T>): Promise<T> {
-  if (geminiActive >= GEMINI_CONCURRENCY) {
-    await new Promise<void>((resolve) => geminiWaiters.push(resolve));
-  }
-  geminiActive += 1;
-  try {
-    return await work();
-  } finally {
-    geminiActive -= 1;
-    geminiWaiters.shift()?.();
-  }
-}
-
 async function claimNextReplayId(): Promise<string | null> {
   const result = await pool.query<{ id: string }>(`
     WITH candidate AS (
@@ -99,15 +84,22 @@ async function processReplay(replayId: string): Promise<void> {
   const temporaryFiles: string[] = [];
   try {
     const replay = await storage.getTrainingReplay(replayId);
+    if (replay?.transcriptText?.trim()) {
+      await pool.query(`UPDATE training_replays SET transcript_processing_status='complete',
+        transcript_processing_error=NULL,transcript_processing_started_at=NULL,
+        transcript_processing_next_attempt_at=NULL WHERE id=$1`, [replayId]);
+      return;
+    }
     const videoId = replay?.videoUrl ? extractVimeoVideoId(replay.videoUrl) : null;
     if (!replay || !videoId) throw new Error("Imported replay does not have a valid Vimeo video.");
 
     await fs.promises.mkdir(UPLOADS_DIR, { recursive: true });
-    const [download, durationMinutes, thumbnailUrl] = await Promise.all([
-      getVimeoVideoDownload(videoId),
+    const [durationMinutes, thumbnailUrl] = await Promise.all([
       getVimeoVideoDurationMinutes(videoId),
       getVimeoVideoThumbnail(videoId),
     ]);
+    const importedTranscript = await getImportedVideoTranscript(videoId, async () => {
+    const download = await getVimeoVideoDownload(videoId);
     const prefix = `import-transcript-${replay.id}-${crypto.randomBytes(6).toString("hex")}`;
     const extracted = await extractRemoteAudioSegments(
       download.link,
@@ -123,7 +115,7 @@ async function processReplay(replayId: string): Promise<void> {
 
     const segmentResults = await Promise.all(
       extracted.segmentPaths.map((segmentPath, index) =>
-        withGeminiSlot(() =>
+        withAutomaticTranscriptionSlot(() =>
           transcribeAudioWithTimestamps(
             segmentPath,
             index * (extracted.segmentDurationSeconds ?? SEGMENT_SECONDS),
@@ -131,14 +123,15 @@ async function processReplay(replayId: string): Promise<void> {
         ),
       ),
     );
-    const transcriptText = formatTranscriptParagraphs(
+    const text = formatTranscriptParagraphs(
       segmentResults.map((segment) => segment.text).filter(Boolean).join(" "),
     );
-    const transcriptCues = segmentResults.flatMap((segment) => segment.cues);
-    const transcriptLanguage = segmentResults.find((segment) => segment.language)?.language || "";
-    if (!transcriptText || transcriptCues.length < 2) {
-      throw new Error("No timestamped speech was found in the Vimeo video.");
-    }
+    return { text, cues: segmentResults.flatMap(segment => segment.cues),
+      language: segmentResults.find(segment => segment.language)?.language || "" };
+    });
+    const transcriptText = importedTranscript.text;
+    const transcriptCues = importedTranscript.cues;
+    const transcriptLanguage = importedTranscript.language;
     const transcriptChapters = await generateLessonChapters(transcriptCues);
     const existingTags = await storage.getTrainingReplayTagVocabulary();
     const generatedMetadata = await generateReplayMetadata(replay.title, transcriptText, existingTags);
@@ -148,7 +141,7 @@ async function processReplay(replayId: string): Promise<void> {
       tags: generatedMetadata.tags,
       transcriptText,
       transcriptLanguage: transcriptLanguage || null,
-      transcriptSource: "Fresh transcription created automatically during ClickFunnels import",
+        transcriptSource: importedTranscript.source,
       transcriptUpdatedAt: generatedAt,
       transcriptCues,
       transcriptChapters,

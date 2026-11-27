@@ -7,7 +7,7 @@ export function ensureCourseBunnyMigrations() {
   // Schema is declared in shared/schema.ts and applied to production by Publish.
   // Runtime code only verifies availability; it never changes production schema.
   return schemaReady ||= pool.query(
-    "SELECT lesson_id,source_only,publish_when_ready FROM course_video_migrations LIMIT 0",
+    "SELECT lesson_id,source_only,publish_when_ready,transcript_status FROM course_video_migrations LIMIT 0",
   ).catch(error => { schemaReady = undefined; throw error; });
 }
 

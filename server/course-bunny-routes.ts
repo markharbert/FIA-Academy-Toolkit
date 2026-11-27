@@ -6,12 +6,14 @@ import { extractVimeoVideoId } from "./vimeo";
 import { bunnyEmbedUrl } from "../shared/bunny-video";
 import { advanceCourseVideoMigration } from "./course-bunny-migration";
 import { attachCourseBunnyVideo, ensureCourseBunnyMigrations, mapMigration, saveMigration, withCourseMigrationLock } from "./course-bunny-repository";
+import { wakeCourseTranscriptWorker } from "./course-transcript-worker";
+import { withCourseTranscriptLock } from "./course-transcript-lock";
 
 export async function courseMigrationSummary(courseId: string) {
   await ensureCourseBunnyMigrations();
   const course = await pool.query("SELECT id FROM courses WHERE id=$1", [courseId]);
   if (!course.rows.length) throw new BunnyError("Course not found.", 404);
-  const result = await pool.query(`SELECT l.id,l.title,l.video_url,m.source_url,m.library_id,m.bunny_id,m.status,m.error,m.progress
+  const result = await pool.query(`SELECT l.id,l.title,l.video_url,m.source_url,m.library_id,m.bunny_id,m.status,m.error,m.progress,m.transcript_status,m.transcript_error
     FROM course_lessons l LEFT JOIN course_video_migrations m ON m.lesson_id=l.id
     JOIN course_modules cm ON cm.id=l.module_id
     WHERE l.course_id=$1 ORDER BY cm.sort_order,l.sort_order,l.id`, [courseId]);
@@ -23,6 +25,8 @@ export async function courseMigrationSummary(courseId: string) {
       sourceUrl: row.source_url || undefined,
       bunnyUrl: row.bunny_id ? bunnyEmbedUrl(row.library_id, row.bunny_id) : undefined,
       error: row.error || undefined, progress: row.progress || 0,
+      transcriptStatus: row.transcript_status || undefined,
+      transcriptError: row.transcript_error || undefined,
     })),
   };
 }
@@ -37,6 +41,20 @@ export function registerCourseBunnyRoutes(app: Express, requireAdmin: RequestHan
     });
   };
   app.get(base, requireAdmin, handler(async (req, res) => res.json(await courseMigrationSummary(req.params.id))));
+  app.post(`${base}/:lessonId/retry-transcript`, requireAdmin, handler(async (req, res) => {
+    await ensureCourseBunnyMigrations();
+    const changed = await withCourseTranscriptLock(req.params.lessonId, async client => {
+      const result = await client.query(`UPDATE course_video_migrations SET transcript_status='pending',
+        transcript_attempts=0,transcript_error=NULL,transcript_next_attempt_at=NULL
+        WHERE lesson_id=$1 AND course_id=$2 AND status='completed' AND transcript_status='failed'
+        RETURNING lesson_id`, [req.params.lessonId, req.params.id]);
+      if (!result.rowCount) throw new BunnyError("This transcript is not ready for retry.", 409);
+      return true;
+    });
+    if (changed === null) throw new BunnyError("This transcript is already processing.", 409);
+    void wakeCourseTranscriptWorker();
+    res.json(await courseMigrationSummary(req.params.id));
+  }));
   app.post(base, requireAdmin, handler(async (req, res) => {
     const { lessonId } = z.object({ lessonId: z.string().uuid().optional() }).strict().parse(req.body || {});
     const bunny = new BunnyStream();

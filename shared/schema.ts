@@ -2313,6 +2313,11 @@ export const courseLessons = pgTable("course_lessons", {
 });
 export type LessonTranscriptCue = { startSeconds: number; text: string };
 export const courseVideoMigrations = pgTable("course_video_migrations", {
+  transcriptStatus: text("transcript_status").notNull().default("idle"),
+  transcriptError: text("transcript_error"),
+  transcriptAttempts: integer("transcript_attempts").notNull().default(0),
+  transcriptNextAttemptAt: timestamp("transcript_next_attempt_at"),
+  transcriptDraft: jsonb("transcript_draft").$type<{ text: string; language: string; cues: LessonTranscriptCue[]; source: string }>(),
   sourceOnly: boolean("source_only").notNull().default(false),
   publishWhenReady: boolean("publish_when_ready").notNull().default(false),
   lessonId: varchar("lesson_id").primaryKey().references(() => courseLessons.id, { onDelete: "cascade" }),

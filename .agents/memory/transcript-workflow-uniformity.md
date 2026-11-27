@@ -26,3 +26,15 @@ Replay transcript replacements, edits, regenerations, and removals must create i
 **Why:** A replay may be retranscribed or corrected after members have used it. Version history preserves what existed before, while a current-version pointer prevents stale wording from appearing in member search.
 
 **How to apply:** Save the full text, cues, language, source, chapters, and update time before queueing timestamped chunks. Clearing a transcript creates an empty current version rather than deleting history.
+
+Every imported video should receive a transcript automatically: prefer usable Vimeo captions, otherwise generate a timestamped transcript from the audio. Preserve transcripts that already exist.
+
+**Why:** The user wants transcripts included in video imports without a separate manual step while retiring Vimeo as the hosting provider.
+
+**How to apply:** Keep the Vimeo reference as an import source after moving a video to Bunny. Use existing captions before requesting AI transcription, show failures with a retry option, and never assume AI generation is free.
+
+Automatic transcription is for newly imported videos, not an automatic bulk backfill of existing courses in development or production.
+
+**Why:** The user clarified that they only need this to work when importing videos on production and do not need existing videos processed.
+
+**How to apply:** Leave historical migration records idle by default. Explicitly queue transcripts for new imports; do not start a historical backfill on startup or publishing unless requested.

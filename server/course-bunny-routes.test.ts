@@ -35,6 +35,7 @@ test("every course migration and playback endpoint rejects guests and non-admin 
         ["/api/admin/courses/course/bunny-migration", "POST"],
         ["/api/admin/courses/course/bunny-migration/advance", "POST"],
         ["/api/admin/courses/course/bunny-migration/lesson/retry", "POST"],
+        ["/api/admin/courses/course/bunny-migration/lesson/retry-transcript", "POST"],
         ["/api/admin/courses/course/bunny-migration/lesson/restore", "POST"],
         ["/api/training/lessons/lesson/bunny-playback", "GET"],
       ]) {

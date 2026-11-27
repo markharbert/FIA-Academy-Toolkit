@@ -5,12 +5,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, test, vi } from "vitest";
 import { CourseVideoImportStatus } from "./course-video-import-status";
 
-function setup(status: string, lessonId?: string) {
+function setup(status: string, lessonId?: string, transcriptStatus?: string) {
   const calls: { url: string; method: string }[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, method: init?.method || "GET" });
     return new Response(JSON.stringify({ configured: true, lessons: [{
-      lessonId: "lesson", title: "Welcome", status: init?.method === "POST" ? "processing" : status,
+      lessonId: "lesson", title: "Welcome", status: init?.method === "POST" && !url.endsWith("retry-transcript") ? "processing" : status,
+      transcriptStatus: init?.method === "POST" && url.endsWith("retry-transcript") ? "processing" : transcriptStatus,
+      transcriptError: transcriptStatus === "failed" ? "Caption access needs attention." : undefined,
       progress: 35, bunnyUrl: "https://player.mediadelivery.net/embed/123/video",
       error: status === "failed" ? "Vimeo download is not available." : status === "requested" ? "Waiting for Bunny to confirm the requested transfer." : undefined,
     }] }));
@@ -47,4 +49,22 @@ test("uncertain import acceptance is visible and never triggers another upload",
   const { calls } = setup("requested");
   await screen.findByText(/Waiting for Bunny to confirm/);
   assert.equal(calls.some(call => call.method === "POST"), false);
+});
+test("a ready video shows transcript progress without reimporting the video", async () => {
+  const { calls } = setup("completed", "lesson", "pending");
+  await screen.findByText(/Preparing video transcripts/);
+  assert.equal(screen.queryByRole("button", { name: "Retry video" }), null);
+  assert.equal(calls.some(call => call.method === "POST"), false);
+});
+test("failed transcripts retry transcription only", async () => {
+  const { calls } = setup("completed", "lesson", "failed");
+  await screen.findByText(/Caption access needs attention/);
+  fireEvent.click(screen.getByRole("button", { name: "Retry transcript" }));
+  await waitFor(() => assert.ok(calls.some(call => call.url.endsWith("/lesson/retry-transcript") && call.method === "POST")));
+  assert.equal(calls.some(call => call.url.endsWith("/lesson/retry")), false);
+});
+test("completed or deliberately removed transcripts leave no import panel", async () => {
+  const { calls } = setup("completed", "lesson", "skipped");
+  await waitFor(() => assert.equal(calls.length, 1));
+  assert.equal(screen.queryByLabelText("Bunny video import status"), null);
 });

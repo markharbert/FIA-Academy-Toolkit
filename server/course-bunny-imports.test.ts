@@ -16,7 +16,8 @@ test("automatic course import SQL preserves sources, retries, edits and publish 
     await client.query(`CREATE TEMP TABLE course_video_migrations (
       lesson_id text PRIMARY KEY,course_id text,source_url text,library_id text,transfer_title text,
       collection_id text,bunny_id text,status text DEFAULT 'pending',error text,progress int DEFAULT 0,
-      source_only boolean DEFAULT false,publish_when_ready boolean DEFAULT false,updated_at timestamp DEFAULT NOW()
+      source_only boolean DEFAULT false,publish_when_ready boolean DEFAULT false,updated_at timestamp DEFAULT NOW(),
+      transcript_status text DEFAULT 'idle'
     )`);
     const lesson = async (id: string, video: string | null = null) =>
       client.query("INSERT INTO course_lessons(id,course_id,title,video_url) VALUES($1,'course','Welcome',$2)", [id, video]);
@@ -31,6 +32,7 @@ test("automatic course import SQL preserves sources, retries, edits and publish 
       assert.equal(job.source_url, source);
       assert.equal(job.source_only, true);
       assert.equal(job.publish_when_ready, true);
+      assert.equal(job.transcript_status, "pending");
       const row = (await client.query("SELECT * FROM course_lessons WHERE id='new'")).rows[0];
       assert.equal(row.video_url, null);
       assert.equal(row.status, "draft");
@@ -63,6 +65,11 @@ test("automatic course import SQL preserves sources, retries, edits and publish 
     await t.test("conflicting new sources roll back rather than discarding existing transfer records", async () => {
       await assert.rejects(enqueueCourseVideoUsingClient(client, "123", "course", "new", "https://vimeo.com/9999999"), /different video transfer/);
       assert.equal((await getJob("new")).source_url, source);
+    });
+    await t.test("historical records do not queue transcripts just because the feature is enabled", async () => {
+      await lesson("historical");
+      await client.query("INSERT INTO course_video_migrations(lesson_id,course_id,status) VALUES('historical','course','completed')");
+      assert.equal((await getJob("historical")).transcript_status, "idle");
     });
     await t.test("ready Bunny video attaches once, preserving content and the intended published state", async () => {
       const job = mapMigration(await getJob("new"));

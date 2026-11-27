@@ -33,8 +33,8 @@ export async function enqueueCourseVideoUsingClient(client: PoolClient, libraryI
       }
       if (!job) {
         await client.query(`INSERT INTO course_video_migrations
-          (lesson_id,course_id,source_url,library_id,transfer_title,source_only,publish_when_ready)
-          VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          (lesson_id,course_id,source_url,library_id,transfer_title,source_only,publish_when_ready,transcript_status)
+          VALUES($1,$2,$3,$4,$5,$6,$7,'pending')`,
         [lessonId, courseId, source, libraryId, `${lesson.title.slice(0, 130)} [FIA ${lessonId}]`, !lesson.video_url, publishWhenReady]);
       } else {
         // Never reset a requested (possibly accepted) import to pending.

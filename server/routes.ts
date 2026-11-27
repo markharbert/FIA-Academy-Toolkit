@@ -5,6 +5,7 @@ import { withCourseMigrationLock } from "./course-bunny-repository";
 import { saveCourseAfterBunnySync, syncStoredCourseBunnyNames } from "./course-bunny-names";
 import { enqueueImportedCourseVideo, assertCourseVideosReady } from "./course-bunny-imports";
 import { wakeCourseBunnyImportWorker } from "./course-bunny-worker";
+import { protectCourseTranscriptRoute, markManualCourseTranscript } from "./course-transcript-lock";
 import type { PoolClient } from "pg";
 import { BunnyError, bunnyConfiguration } from "./bunny";
 import { bunnyEmbedUrl } from "../shared/bunny-video";
@@ -13936,7 +13937,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     }
   });
 
-  app.post("/api/admin/lessons/:id/vimeo-transcript", requireAdmin, async (req, res) => {
+  app.post("/api/admin/lessons/:id/vimeo-transcript", requireAdmin, protectCourseTranscriptRoute(async (req, res) => {
     try {
       const lesson = await storage.getCourseLesson(req.params.id);
       const videoId = lesson?.videoUrl ? extractVimeoVideoId(lesson.videoUrl) : null;
@@ -13955,15 +13956,16 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         transcriptChapters: chapters,
         transcriptChaptersGeneratedAt: generatedAt,
       });
+      await markManualCourseTranscript(lesson.id);
       const vimeoSync = await trySyncVimeoChapters(videoId, chapters, `lesson ${lesson.id} caption import`);
       res.json({ ...saved, ...vimeoSync });
     } catch (e) {
       console.error("[Vimeo transcript import]", e);
       res.status(502).json({ message: e instanceof Error ? e.message : "Vimeo transcript import failed." });
     }
-  });
+  }));
 
-  app.post("/api/admin/lessons/:id/fresh-transcript", requireAdmin, async (req, res) => {
+  app.post("/api/admin/lessons/:id/fresh-transcript", requireAdmin, protectCourseTranscriptRoute(async (req, res) => {
     const temporaryFiles: string[] = [];
     let progressStream: ReturnType<typeof startTranscriptProgressStream> | null = null;
     let transcriptionHeartbeat: ReturnType<typeof setInterval> | null = null;
@@ -14049,6 +14051,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         transcriptChaptersGeneratedAt: generatedAt,
       });
       progressStream.progress(98, `Syncing chapters to ${bunnyReference ? "Bunny" : "Vimeo"}`);
+      await markManualCourseTranscript(lesson.id);
       const vimeoSync = await trySyncReplayChapters(lesson.videoUrl, transcriptChapters, `lesson ${lesson.id} fresh transcript`);
       progressStream.complete({ ...saved, ...vimeoSync });
     } catch (e) {
@@ -14066,13 +14069,15 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         }
       }
     }
-  });
+  }));
 
-  app.delete("/api/admin/lessons/:id/transcript", requireAdmin, async (req, res) => {
+  app.delete("/api/admin/lessons/:id/transcript", requireAdmin, protectCourseTranscriptRoute(async (req, res) => {
     try {
       const lesson = await storage.getCourseLesson(req.params.id);
       if (!lesson) return res.status(404).json({ message: "Not found" });
       const videoId = lesson.videoUrl ? extractVimeoVideoId(lesson.videoUrl) : null;
+      await pool.query(`UPDATE course_video_migrations SET transcript_status='skipped',
+        transcript_error=NULL,transcript_draft=NULL WHERE lesson_id=$1`, [lesson.id]);
       const saved = await storage.updateCourseLesson(req.params.id, {
         transcriptText: null,
         transcriptLanguage: null,
@@ -14088,7 +14093,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       console.error("[Vimeo transcript delete]", e);
       res.status(500).json({ message: "Failed to remove transcript." });
     }
-  });
+  }));
 
   app.get("/api/admin/lessons/:id/transcript/download", requireAdmin, async (req, res) => {
     const lesson = await storage.getCourseLesson(req.params.id);
@@ -14110,7 +14115,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     res.send(`${lesson.title}\n\n${chapterText}Transcript\n${lesson.transcriptText}\n`);
   });
 
-  app.post("/api/admin/lessons/:id/transcript-chapters", requireAdmin, async (req, res) => {
+  app.post("/api/admin/lessons/:id/transcript-chapters", requireAdmin, protectCourseTranscriptRoute(async (req, res) => {
     try {
       const lesson = await storage.getCourseLesson(req.params.id);
       if (!lesson?.transcriptText) return res.status(400).json({ message: "Create a transcript before creating chapters." });
@@ -14139,9 +14144,9 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       console.error("[Vimeo transcript chapters]", e);
       res.status(502).json({ message: e instanceof Error ? e.message : "Could not create transcript chapters." });
     }
-  });
+  }));
 
-  app.put("/api/admin/lessons/:id/transcript-chapters", requireAdmin, async (req, res) => {
+  app.put("/api/admin/lessons/:id/transcript-chapters", requireAdmin, protectCourseTranscriptRoute(async (req, res) => {
     const parsed = chapterTitlesSchema.safeParse(req.body);
     if (!parsed.success) return validationError(res, parsed.error);
     try {
@@ -14164,7 +14169,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       console.error("[lesson chapter titles]", error);
       res.status(500).json({ message: "Could not save chapter titles." });
     }
-  });
+  }));
 
   // Admin: delete lesson
   app.delete("/api/admin/lessons/:id", requireAdmin, async (req, res) => {
