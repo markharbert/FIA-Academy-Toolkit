@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createBulkReplayDeleteHandler } from "./training-replay-bulk-delete";
 import { registerBunnyRoutes } from "./bunny-routes";
+import { protectBunnyAttachmentRoute } from "./bunny-attachment-lock";
 import { registerCourseBunnyRoutes } from "./course-bunny-routes";
 import { withCourseMigrationLock } from "./course-bunny-repository";
 import { saveCourseAfterBunnySync, syncStoredCourseBunnyNames } from "./course-bunny-names";
@@ -434,6 +435,13 @@ export async function registerRoutes(
     requireAdmin,
     getReplay: (id) => storage.getTrainingReplay(id),
     getPublishedReplay: (slug) => storage.getPublishedTrainingReplayBySlug(slug),
+    detachArchivedReplay: (id, expectedUrl) => storage.saveTrainingReplayTranscript(id, {
+      videoUrl: null, thumbnailUrl: null, durationMinutes: null, status: "draft",
+      transcriptText: null, transcriptCues: null, transcriptLanguage: null, transcriptSource: null,
+      transcriptChapters: null, transcriptChaptersGeneratedAt: null,
+      transcriptProcessingStatus: "idle", transcriptProcessingError: null, transcriptProcessingAttempts: 0,
+      transcriptProcessingQueuedAt: null, transcriptProcessingStartedAt: null, transcriptProcessingNextAttemptAt: null,
+    }, expectedUrl),
   });
 
   // -------------------
@@ -13878,7 +13886,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
   });
 
   // Admin: update lesson
-  app.put("/api/admin/lessons/:id", requireAdmin, async (req, res) => {
+  app.put("/api/admin/lessons/:id", requireAdmin, protectBunnyAttachmentRoute(async (req, res) => {
     try {
       const parsed = lessonUpdateSchema.safeParse(req.body);
       if (!parsed.success) return validationError(res, parsed.error);
@@ -13886,6 +13894,13 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         ...parsed.data,
         ...(parsed.data.title ? { slug: await uniqueLessonSlug((await storage.getCourseLesson(req.params.id))?.moduleId ?? "", parsed.data.title, req.params.id) } : {}),
       };
+      if (updates.videoUrl && parseBunnyVideoUrl(updates.videoUrl)) {
+        const current = await storage.getCourseLesson(req.params.id);
+        if (current?.videoUrl !== updates.videoUrl) {
+          const { bunny, videoId } = requireConfiguredBunnyReference(updates.videoUrl);
+          await bunny.selectableVideo(videoId);
+        }
+      }
       // Validate videoUrl — only allow http/https to prevent javascript: injection
       if (updates.videoUrl !== undefined && updates.videoUrl !== null && updates.videoUrl !== "") {
         try {
@@ -13924,7 +13939,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       if (e instanceof BunnyError) return res.status(e.status).json({ message: e.message });
       res.status(500).json({ message: "Failed to update lesson" });
     }
-  });
+  }));
 
   app.get("/api/admin/lessons/:id/vimeo-transcript-tracks", requireAdmin, async (req, res) => {
     try {
@@ -14429,12 +14444,16 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     }
   });
 
-  app.post("/api/admin/training-replays", requireAdmin, async (req, res) => {
+  app.post("/api/admin/training-replays", requireAdmin, protectBunnyAttachmentRoute(async (req, res) => {
     try {
       const parsed = replayCreateSchema.safeParse(req.body);
       if (!parsed.success) return replayValidationError(res, parsed.error);
       const replays = await storage.getTrainingReplays();
       const data = parsed.data;
+      if (data.videoUrl && parseBunnyVideoUrl(data.videoUrl)) {
+        const { bunny, videoId } = requireConfiguredBunnyReference(data.videoUrl);
+        await bunny.selectableVideo(videoId);
+      }
       const replay = await storage.createTrainingReplay({
         ...data,
         slug: await uniqueReplaySlug(data.title),
@@ -14450,10 +14469,11 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       });
       res.status(201).json(replay);
     } catch (error) {
+      if (error instanceof BunnyError) return res.status(error.status).json({ message: error.message });
       console.error("[training-replays] create error:", error);
       res.status(500).json({ message: "Failed to create replay" });
     }
-  });
+  }));
 
   app.get("/api/admin/training-replays/:id", requireAdmin, async (req, res) => {
     try {
@@ -14483,7 +14503,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
     }
   });
 
-  app.put("/api/admin/training-replays/:id", requireAdmin, async (req, res) => {
+  app.put("/api/admin/training-replays/:id", requireAdmin, protectBunnyAttachmentRoute(async (req, res) => {
     try {
       const parsed = replayUpdateSchema.safeParse(req.body);
       if (!parsed.success) return replayValidationError(res, parsed.error);
@@ -14492,8 +14512,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       if (!current) return res.status(404).json({ message: "Not found" });
       if (data.videoUrl && data.videoUrl !== current.videoUrl && parseBunnyVideoUrl(data.videoUrl)) {
         const { bunny, videoId } = requireConfiguredBunnyReference(data.videoUrl);
-        const video = await bunny.rawVideo(videoId);
-        if (video.status !== 4) return res.status(409).json({ message: "Wait until Bunny finishes processing the video before selecting it." });
+        await bunny.selectableVideo(videoId);
       }
       const replay = await storage.updateTrainingReplay(req.params.id, {
         ...data,
@@ -14501,10 +14520,11 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       if (!replay) return res.status(404).json({ message: "Not found" });
       res.json(replay);
     } catch (error) {
+      if (error instanceof BunnyError) return res.status(error.status).json({ message: error.message });
       console.error("[training-replays] update error:", error);
       res.status(500).json({ message: "Failed to update replay" });
     }
-  });
+  }));
 
   app.post("/api/admin/training-replays/bulk-delete", requireAdmin,
     createBulkReplayDeleteHandler(ids => storage.deleteTrainingReplays(ids)));
@@ -14616,7 +14636,8 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         durationMinutes,
         tags: generatedMetadata.tags,
         thumbnailUrl: thumbnailUrl || replay.thumbnailUrl || null,
-      });
+      }, replay.videoUrl);
+      if (!saved) return res.status(409).json({ message: "The video changed. Import a transcript for the replacement instead." });
       const vimeoSync = await trySyncVimeoChapters(videoId, transcriptChapters, `replay ${replay.id} caption import`);
       res.json({ ...saved, ...vimeoSync });
     } catch (error) {
@@ -14721,7 +14742,8 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         durationMinutes,
         tags: generatedMetadata.tags,
         thumbnailUrl: thumbnailUrl || replay.thumbnailUrl || null,
-      });
+      }, replay.videoUrl);
+      if (!saved) throw new Error("The replay video changed during transcription. Create a transcript for the new video instead.");
       progressStream.progress(98, `Syncing chapters to ${providerName}`);
       const chapterSync = await trySyncReplayChapters(replay.videoUrl, transcriptChapters, `replay ${replay.id} fresh transcript`);
       progressStream.complete({ ...saved, ...chapterSync });
@@ -14760,7 +14782,8 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       const saved = await storage.saveTrainingReplayTranscript(req.params.id, {
         transcriptText: null, transcriptLanguage: null, transcriptSource: null, transcriptUpdatedAt: null,
         transcriptCues: null, transcriptChapters: null, transcriptChaptersGeneratedAt: null,
-      });
+      }, replay.videoUrl);
+      if (!saved) return res.status(409).json({ message: "The video changed. Refresh before removing its transcript." });
       const chapterSync = await trySyncReplayChapters(replay.videoUrl, [], `replay ${replay.id} transcript removal`);
       res.json({ ...saved, ...chapterSync });
     } catch { res.status(500).json({ message: "Failed to remove transcript." }); }
@@ -14791,7 +14814,8 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         transcriptCues: cues,
         transcriptChapters: chapters,
         transcriptChaptersGeneratedAt: new Date(),
-      });
+      }, replay.videoUrl);
+      if (!saved) return res.status(409).json({ message: "The video changed. Generate chapters for the replacement instead." });
       const chapterSync = await trySyncReplayChapters(replay.videoUrl, chapters, `replay ${replay.id} chapter regeneration`);
       res.json({ ...saved, ...chapterSync });
     } catch (error) {
@@ -14816,7 +14840,8 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
         }));
       const saved = await storage.saveTrainingReplayTranscript(replay.id, {
         transcriptChapters: updatedChapters,
-      });
+      }, replay.videoUrl);
+      if (!saved) return res.status(409).json({ message: "The video changed. Refresh before editing chapters." });
       const chapterSync = await trySyncReplayChapters(replay.videoUrl, updatedChapters, `replay ${replay.id} chapter title update`);
       res.json({ ...saved, ...chapterSync });
     } catch (error) {

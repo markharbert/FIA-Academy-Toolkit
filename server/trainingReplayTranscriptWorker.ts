@@ -82,8 +82,10 @@ async function markFailure(replayId: string, error: unknown): Promise<void> {
 
 async function processReplay(replayId: string): Promise<void> {
   const temporaryFiles: string[] = [];
+  let sourceUrl: string | null = null;
   try {
     const replay = await storage.getTrainingReplay(replayId);
+    sourceUrl = replay?.videoUrl ?? null;
     if (replay?.transcriptText?.trim()) {
       await pool.query(`UPDATE training_replays SET transcript_processing_status='complete',
         transcript_processing_error=NULL,transcript_processing_started_at=NULL,
@@ -136,7 +138,7 @@ async function processReplay(replayId: string): Promise<void> {
     const existingTags = await storage.getTrainingReplayTagVocabulary();
     const generatedMetadata = await generateReplayMetadata(replay.title, transcriptText, existingTags);
     const generatedAt = new Date();
-    await storage.saveTrainingReplayTranscript(replay.id, {
+    const saved = await storage.saveTrainingReplayTranscript(replay.id, {
       description: generatedMetadata.description,
       tags: generatedMetadata.tags,
       transcriptText,
@@ -152,7 +154,8 @@ async function processReplay(replayId: string): Promise<void> {
       transcriptProcessingError: null,
       transcriptProcessingStartedAt: null,
       transcriptProcessingNextAttemptAt: null,
-    });
+    }, replay.videoUrl);
+    if (!saved) return;
     try {
       await syncVimeoChapters(videoId, transcriptChapters);
     } catch (error) {
@@ -163,6 +166,7 @@ async function processReplay(replayId: string): Promise<void> {
     }
     console.log(`[Replay transcript queue] completed ${replay.id} (${transcriptChapters.length} chapters)`);
   } catch (error) {
+    if ((await storage.getTrainingReplay(replayId))?.videoUrl !== sourceUrl) return;
     await markFailure(replayId, error);
   } finally {
     for (const filePath of temporaryFiles) {

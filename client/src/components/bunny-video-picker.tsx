@@ -60,6 +60,12 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
+export function forgetBunnyUpload(replayId: string, videoId: string) {
+  try {
+    if (readUploadRecord(replayId)?.videoId === videoId) window.localStorage.removeItem(recordKey(replayId));
+  } catch { console.warn("Could not clear this browser's saved Bunny upload."); }
+}
+
 function readUploadRecord(replayId: string): UploadRecord | null {
   try {
     const value = window.localStorage.getItem(recordKey(replayId));

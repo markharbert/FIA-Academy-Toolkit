@@ -44,3 +44,9 @@ Treat a timeout from Bunny’s remote-fetch API as unknown acceptance, not proof
 **Why:** The remote-fetch endpoint returns a success/status response rather than a reliable video ID or idempotency key. Retrying an uncertain request can create duplicate, billable copies. The migration deliberately favors avoiding duplicates over automatically resubmitting an unconfirmed request.
 
 **How to apply:** Preserve durable import intent across restarts and identify the resulting video using a deterministic migration marker. Do not reset an unconfirmed import to a fresh upload merely because the HTTP request timed out.
+
+For replacing Vault videos, the user chose **Move to Deleted** instead of permanent deletion: "move it to a deleted folder, where it doesn't actually delete it."
+
+**Why:** The user wants old trainings out of the active Bunny collection without losing the recordings.
+
+**How to apply:** Use Bunny's `Deleted` collection for the Vault replacement workflow. Keep the hosted recording; moving it does not revoke existing playback links or stop storage charges. Do not turn ordinary Vault-entry deletion into permanent Bunny-video deletion.

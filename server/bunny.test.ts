@@ -173,7 +173,8 @@ test("all integration routes reject anonymous and non-admin users", async () => 
     },
     getReplay: async (id) => id === "existing" ? { id, videoUrl: null } : undefined,
     getPublishedReplay: async () => undefined,
-    client: () => { providerCalls++; return new BunnyStream(config, (async () => json(rawVideo)) as typeof fetch); },
+    client: () => { providerCalls++; return new BunnyStream(config, (async (input) =>
+      json(String(input).includes("/collections") ? { items: [], totalItems: 0 } : rawVideo)) as typeof fetch); },
   });
   const server = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -185,6 +186,7 @@ test("all integration routes reject anonymous and non-admin users", async () => 
         ["/api/admin/bunny/collections", "POST"], ["/api/admin/bunny/videos", "GET"],
         [`/api/admin/bunny/videos/${VIDEO}`, "GET"], [`/api/admin/bunny/videos/${VIDEO}/playback`, "GET"],
         ["/api/admin/training-replays/existing/bunny-upload", "POST"],
+        ["/api/admin/training-replays/existing/bunny-archive", "POST"],
         [`/api/admin/training-replays/existing/bunny-upload/${VIDEO}/authorize`, "POST"],
         ["/api/training/replays/training/bunny-playback", "GET"],
       ]) {

@@ -901,7 +901,7 @@ export interface IStorage {
   getTrainingReplayTagVocabulary(): Promise<string[]>;
   createTrainingReplay(replay: InsertTrainingReplay): Promise<TrainingReplay>;
   updateTrainingReplay(id: string, updates: Partial<TrainingReplay>): Promise<TrainingReplay | undefined>;
-  saveTrainingReplayTranscript(id: string, updates: Partial<TrainingReplay>): Promise<TrainingReplay | undefined>;
+  saveTrainingReplayTranscript(id: string, updates: Partial<TrainingReplay>, expectedVideoUrl?: string | null): Promise<TrainingReplay | undefined>;
   deleteTrainingReplay(id: string): Promise<boolean>;
   deleteTrainingReplays(ids: string[]): Promise<string[]>;
   reorderTrainingReplays(orderedIds: string[]): Promise<void>;
@@ -6713,11 +6713,12 @@ export class DatabaseStorage implements IStorage {
     return row || undefined;
   }
 
-  async saveTrainingReplayTranscript(id: string, updates: Partial<TrainingReplay>): Promise<TrainingReplay | undefined> {
+  async saveTrainingReplayTranscript(id: string, updates: Partial<TrainingReplay>, expectedVideoUrl?: string | null): Promise<TrainingReplay | undefined> {
     return db.transaction(async (tx) => {
       const locked = await tx.execute(sql`
         SELECT
           id,
+          video_url,
           current_transcript_version,
           transcript_text,
           transcript_language,
@@ -6729,6 +6730,7 @@ export class DatabaseStorage implements IStorage {
         FOR UPDATE
       `);
       const current = locked.rows[0] as {
+        video_url: string | null;
         current_transcript_version: number | null;
         transcript_text: string | null;
         transcript_language: string | null;
@@ -6737,6 +6739,7 @@ export class DatabaseStorage implements IStorage {
         transcript_chapters: TrainingReplay["transcriptChapters"];
       } | undefined;
       if (!current) return undefined;
+      if (expectedVideoUrl !== undefined && current.video_url !== expectedVideoUrl) return undefined;
       const nextVersion = (current.current_transcript_version ?? 0) + 1;
       const transcriptUpdatedAt = new Date();
       const transcriptText = updates.transcriptText !== undefined ? updates.transcriptText : current.transcript_text;

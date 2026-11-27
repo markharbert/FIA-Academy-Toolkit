@@ -117,6 +117,31 @@ export class BunnyStream {
     if (!result.success) throw new BunnyError("Bunny could not update the video title. Please retry.");
   }
 
+  async deletedCollection(create = false): Promise<{ guid: string; name: string } | null> {
+    for (let page = 1; page <= 100; page++) {
+      const result = await this.collections(page);
+      const match = result.items.find(item => item.name.trim().toLowerCase() === "deleted");
+      if (match) return match;
+      if (!result.hasMore) return create ? await this.createCollection("Deleted") : null;
+    }
+    throw new BunnyError("The Bunny collection list is too large to safely locate Deleted.");
+  }
+
+  async moveVideo(id: string, collectionId: string) {
+    const result = await this.request<{ success: boolean }>(`/videos/${encodeURIComponent(id)}`, {
+      method: "POST", body: JSON.stringify({ collectionId }),
+    });
+    if (!result.success) throw new BunnyError("Bunny did not confirm the move. The recording was not deleted; refresh and retry.");
+  }
+
+  async selectableVideo(id: string) {
+    const video = await this.rawVideo(id);
+    if (video.status !== 4) throw new BunnyError("Wait until Bunny finishes processing this video before selecting it.", 409);
+    const deleted = await this.deletedCollection();
+    if (deleted && video.collectionId === deleted.guid) throw new BunnyError("This recording is in Deleted. Choose an active Bunny video instead.", 409);
+    return video;
+  }
+
   publicVideo(video: BunnyRawVideo) {
     return {
       guid: video.guid, title: video.title, status: video.status,

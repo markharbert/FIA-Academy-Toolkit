@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BunnyVideoPicker } from "@/components/bunny-video-picker";
+import { BunnyVideoPicker, forgetBunnyUpload } from "@/components/bunny-video-picker";
 import { BunnyVideoPlayer } from "@/components/bunny-video-player";
+import { BunnyArchiveVideo } from "@/components/bunny-archive-video";
 import { parseBunnyVideoUrl } from "@shared/bunny-video";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useParams } from "wouter";
@@ -159,6 +160,7 @@ export default function AdminTrainingReplayEditorPage() {
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const saving = useRef<Promise<boolean> | null>(null);
   const queued = useRef<number | null>(null);
+  const [bunnyPickerRevision, setBunnyPickerRevision] = useState(0);
   const [selectedVimeoFolderId, setSelectedVimeoFolderId] = useState("all");
   const [vimeoVideoPage, setVimeoVideoPage] = useState(1);
   const [vimeoFolderFilter, setVimeoFolderFilter] = useState("");
@@ -226,6 +228,7 @@ export default function AdminTrainingReplayEditorPage() {
   useEffect(() => {
     if (!replayQuery.data || !formRef.current) return;
     const current = formRef.current;
+    if (current.videoUrl !== replayQuery.data.videoUrl) return;
     if (
       current.transcriptProcessingStatus === replayQuery.data.transcriptProcessingStatus
       && current.transcriptUpdatedAt === replayQuery.data.transcriptUpdatedAt
@@ -437,6 +440,7 @@ export default function AdminTrainingReplayEditorPage() {
   };
   const syncTranscriptFields = (updated: Replay) => {
     if (!formRef.current) return;
+    if (updated.videoUrl !== formRef.current.videoUrl) return;
     const next = {
       ...formRef.current,
       transcriptText: updated.transcriptText,
@@ -704,12 +708,32 @@ export default function AdminTrainingReplayEditorPage() {
              onChange={(event) => change("videoUrl", event.target.value)}
              placeholder="Choose or upload a Bunny video, or paste a video URL"
            />
-           <BunnyVideoPicker key={replayId} replayId={replayId!} onSelect={(video) => {
+           <BunnyVideoPicker key={`${replayId}-${bunnyPickerRevision}`} replayId={replayId!} onSelect={(video) => {
              change("videoUrl", video.url);
              change("thumbnailUrl", video.thumbnailUrl);
              change("durationMinutes", video.durationMinutes);
            }} />
          </div>
+         {videoProvider === "bunny" && <BunnyArchiveVideo<Replay> replayId={replayId!} videoUrl={form.videoUrl!}
+           beforeMove={async () => {
+             if (timer.current) clearTimeout(timer.current);
+             while (saving.current) { if (!await saving.current) return false; }
+             while (revision.current > savedRevision.current) {
+               if (!await saveRevision(revision.current)) return false;
+             }
+             return true;
+           }}
+           onMoved={(replay) => {
+             if (timer.current) clearTimeout(timer.current);
+             const oldVideo = parseBunnyVideoUrl(formRef.current?.videoUrl || "");
+             if (oldVideo) forgetBunnyUpload(replayId!, oldVideo.videoId);
+             const next = { ...formRef.current!, ...replay, tags: (replay.tags || []).join(", ") };
+             formRef.current = next; setForm(next);
+             savedRevision.current = revision.current;
+             setBunnyPickerRevision(value => value + 1);
+             queryClient.setQueryData(["/api/admin/training-replays", replayId], { ...next, tags: replay.tags });
+           }}
+         />}
          <VideoPreview url={form.videoUrl || ""} />
          {(videoProvider === "vimeo" || videoProvider === "bunny") && (
            <div className="space-y-3 rounded-lg border bg-muted/20 p-3">
