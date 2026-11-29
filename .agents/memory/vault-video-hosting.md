@@ -50,3 +50,15 @@ For replacing Vault videos, the user chose **Move to Deleted** instead of perman
 **Why:** The user wants old trainings out of the active Bunny collection without losing the recordings.
 
 **How to apply:** Use Bunny's `Deleted` collection for the Vault replacement workflow. Keep the hosted recording; moving it does not revoke existing playback links or stop storage charges. Do not turn ordinary Vault-entry deletion into permanent Bunny-video deletion.
+
+The user wants a failsafe against uploading the same video to Bunny twice and explicitly chose to include existing videos, not just future uploads.
+
+**Why:** The user said, "if that video has already been uploaded, I don't want it to get uploaded again."
+
+**How to apply:** Identify identical files by their full contents, not their filenames. Preserve durable reservations when Bunny's acceptance is uncertain rather than creating a second recording. Existing recordings need fingerprints from retained originals; unavailable originals must be identified as unverified, never silently assumed unique.
+
+Original-file fingerprint scans consume Bunny bandwidth and may incur charges. Keep whole-library scans admin-started rather than automatically downloading the catalog on development startup or publishing.
+
+**Why:** The user approved checking existing videos after the bandwidth cost was explained; the implementation keeps the production scan an explicit action rather than backfilling the whole development library.
+
+**How to apply:** Show the cost warning and verification gaps. Exact-file matching does not prove two differently encoded exports contain different footage. Separate development and production databases also cannot provide one shared atomic reservation when both write to the same Bunny library simultaneously.

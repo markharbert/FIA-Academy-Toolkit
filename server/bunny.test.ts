@@ -186,6 +186,10 @@ test("all integration routes reject anonymous and non-admin users", async () => 
         ["/api/admin/bunny/collections", "POST"], ["/api/admin/bunny/videos", "GET"],
         [`/api/admin/bunny/videos/${VIDEO}`, "GET"], [`/api/admin/bunny/videos/${VIDEO}/playback`, "GET"],
         ["/api/admin/training-replays/existing/bunny-upload", "POST"],
+        ["/api/admin/bunny/duplicate-checks", "GET"],
+        ["/api/admin/bunny/duplicate-checks/scan", "POST"],
+        ["/api/admin/bunny/duplicate-checks/pause", "POST"],
+        [`/api/admin/training-replays/existing/bunny-upload/${VIDEO}/lease`, "POST"],
         ["/api/admin/training-replays/existing/bunny-archive", "POST"],
         [`/api/admin/training-replays/existing/bunny-upload/${VIDEO}/authorize`, "POST"],
         ["/api/training/replays/training/bunny-playback", "GET"],
@@ -203,10 +207,9 @@ test("all integration routes reject anonymous and non-admin users", async () => 
     assert.equal((await adminRequest("/api/admin/bunny/videos/not-a-uuid")).status, 400);
     assert.equal((await adminRequest("/api/admin/bunny/collections", { name: "" })).status, 400);
     assert.equal((await adminRequest("/api/admin/training-replays/existing/bunny-upload", { title: "Video", filetype: "video/mp4", size: 21 * 1024 ** 3 })).status, 400);
-    assert.equal((await adminRequest("/api/admin/training-replays/missing/bunny-upload", { title: "Video", filetype: "video/mp4", size: 1024 })).status, 404);
+    assert.equal((await adminRequest("/api/admin/training-replays/missing/bunny-upload", { title: "Video", filetype: "video/mp4", size: 1024, sha256: "a".repeat(64), owner: VIDEO })).status, 404);
     const created = await adminRequest("/api/admin/training-replays/existing/bunny-upload", { title: "Video", filetype: "video/mp4", size: 1024 });
-    assert.equal(created.status, 201);
-    assert.equal((await created.json()).videoId, VIDEO);
+    assert.equal(created.status, 400); // An old client cannot bypass the new file check.
     const playback = await adminRequest(`/api/admin/bunny/videos/${VIDEO}/playback`);
     assert.equal(playback.status, 200);
     assert.equal(playback.headers.get("cache-control"), "no-store");

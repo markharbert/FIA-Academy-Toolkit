@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { fingerprintVideo } from "@/lib/video-fingerprint";
 
 export type BunnyVideo = {
   guid: string;
@@ -24,6 +25,8 @@ type BunnyCollection = { guid: string; name: string };
 type PageResult<T> = { items: T[]; hasMore: boolean };
 type BunnyConfig = { configured: boolean; missing: string[] };
 type UploadCredentials = {
+  kind?: "upload";
+  uploadUrl?: string;
   videoId: string;
   libraryId: string;
   signature: string;
@@ -33,6 +36,9 @@ type UploadCredentials = {
   uploadToken: string;
 };
 type UploadRecord = {
+  sha256?: string;
+  owner?: string;
+  uploadUrl?: string;
   replayId: string;
   videoId: string;
   uploadToken: string;
@@ -55,7 +61,9 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     const message = payload && typeof payload.message === "string" ? payload.message : response.statusText;
-    throw new Error(message || `Request failed (${response.status})`);
+    throw Object.assign(new Error(message || `Request failed (${response.status})`), {
+      code: payload?.code, videos: payload?.videos, total: payload?.total,
+    });
   }
   return payload as T;
 }
@@ -135,6 +143,14 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   const [fileError, setFileError] = useState("");
   const uploadRef = useRef<tus.Upload | null>(null);
   const activeRef = useRef(false);
+  const [preparing, setPreparing] = useState(false);
+  const preparingRef = useRef(false);
+  const checkAbort = useRef<AbortController | null>(null);
+  const hashCache = useRef<{ file: File; sha256: string } | null>(null);
+  const [checkProgress, setCheckProgress] = useState(0);
+  const [reuseNotice, setReuseNotice] = useState("");
+  const [review, setReview] = useState<{ videos: Array<{ id: string; title: string }>; total: number } | null>(null);
+  const [reviewConfirmed, setReviewConfirmed] = useState(false);
 
   const configQuery = useQuery<BunnyConfig>({
     queryKey: ["/api/admin/bunny/config"],
@@ -204,8 +220,26 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   }, [replayId]);
 
   useEffect(() => () => {
+    checkAbort.current?.abort();
     if (uploadRef.current && activeRef.current) void uploadRef.current.abort(false);
   }, []);
+
+  useEffect(() => {
+    if (uploadPhase !== "uploading" || !uploadRecord?.sha256 || !uploadRecord.owner) return;
+    const record = uploadRecord;
+    const interval = window.setInterval(() => {
+      void api(`/api/admin/training-replays/${replayId}/bunny-upload/${record.videoId}/lease`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sha256: record.sha256, owner: record.owner }),
+      }).catch(() => {
+        void uploadRef.current?.abort(false);
+        activeRef.current = false;
+        setUploadPhase("error");
+        setUploadError("The upload lease could not be refreshed. Recheck and resume this file; a second Bunny video will not be created.");
+      });
+    }, 45_000);
+    return () => window.clearInterval(interval);
+  }, [uploadPhase, uploadRecord?.videoId, uploadRecord?.sha256, uploadRecord?.owner, replayId]);
 
   const createCollectionMutation = useMutation({
     mutationFn: (name: string) => api<BunnyCollection>("/api/admin/bunny/collections", {
@@ -269,6 +303,17 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
         videoId: record.videoId,
       },
       retryDelays: [0, 1000, 3000, 5000, 10000],
+      chunkSize: 8 * 1024 ** 2,
+      onBeforeRequest: async request => {
+        if (request.getMethod() !== "PATCH" || !record.sha256 || !record.owner || !upload.url) return;
+        if (record.uploadUrl === upload.url) return;
+        await api(`/api/admin/training-replays/${replayId}/bunny-upload/${record.videoId}/lease`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sha256: record.sha256, owner: record.owner, uploadUrl: upload.url }),
+        });
+        record.uploadUrl = upload.url;
+        saveUploadRecord(record);
+      },
       onError: (error) => {
         activeRef.current = false;
         setUploadPhase("error");
@@ -292,6 +337,10 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
           const previousUploads = await upload.findPreviousUploads();
           const matchingUpload = previousUploads.find((previous) => previous.metadata?.videoId === record.videoId);
           if (matchingUpload) upload.resumeFromPreviousUpload(matchingUpload);
+          else if (record.uploadUrl) upload.resumeFromPreviousUpload({
+            uploadUrl: record.uploadUrl, parallelUploadUrls: null, size: currentFile.size,
+            metadata: { videoId: record.videoId }, creationTime: new Date().toISOString(), urlStorageKey: "",
+          });
         }
         upload.start();
       } catch (error) {
@@ -303,14 +352,17 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
     void start();
   }
 
-  async function startUpload(resume = false) {
-    if (!file || !title.trim()) return;
+  async function startUpload(resume = false, reviewedVideoIds?: string[]) {
+    if (!file || !title.trim() || preparingRef.current) return;
+    const source = file;
+    preparingRef.current = true; setPreparing(true); setCheckProgress(0); setReuseNotice("");
+    const controller = new AbortController(); checkAbort.current = controller;
     setFileError("");
     setUploadError("");
     try {
       let record: UploadRecord;
       let credentials: UploadCredentials;
-      if (resume && uploadRecord && uploadRecord.fingerprint === fileFingerprint(file)) {
+      if (resume && uploadRecord && !uploadRecord.sha256 && uploadRecord.fingerprint === fileFingerprint(source)) {
         record = uploadRecord;
         const currentVideo = await api<BunnyVideo>(`/api/admin/bunny/videos/${encodeURIComponent(record.videoId)}`);
         if (currentVideo.status === 4) {
@@ -335,17 +387,36 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
         record = { ...record, credentials };
         saveUploadRecord(record);
       } else {
-        const created = await api<UploadCredentials>(`/api/admin/training-replays/${encodeURIComponent(replayId)}/bunny-upload`, {
+        const sha256 = hashCache.current?.file === source ? hashCache.current.sha256
+          : await fingerprintVideo(source, controller.signal, setCheckProgress);
+        hashCache.current = { file: source, sha256 };
+        const ownerKey = `fia-bunny-owner:${replayId}:${sha256}`;
+        const owner = (uploadRecord?.sha256 === sha256 ? uploadRecord.owner : null)
+          || window.sessionStorage.getItem(ownerKey) || crypto.randomUUID();
+        window.sessionStorage.setItem(ownerKey, owner);
+        const result = await api<UploadCredentials | { kind: "existing" | "processing"; video: BunnyVideo }>(`/api/admin/training-replays/${encodeURIComponent(replayId)}/bunny-upload`, {
           method: "POST",
+          signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             title: title.trim(),
             ...(collectionId !== "all" ? { collectionId } : {}),
             filetype: file.type || `video/${file.name.split(".").pop()?.toLowerCase() || "mp4"}`,
-            size: file.size,
+            size: source.size, sha256, owner, ...(reviewedVideoIds ? { reviewedVideoIds } : {}),
           }),
         });
+        setReview(null);
+        if (result.kind === "existing" || result.kind === "processing") {
+          queryClient.setQueryData(["/api/admin/bunny/videos", result.video.guid], result.video);
+          setUploadingVideoId(result.video.guid);
+          setUploadPhase(result.kind === "existing" ? "ready" : "encoding");
+          setReuseNotice(result.kind === "existing" ? "This exact file is already in Bunny. No file was uploaded again. Choose Use this video."
+            : "This file is already processing in Bunny. No second video was created.");
+          return;
+        }
+        const created = result as UploadCredentials;
         record = {
+          sha256, owner, uploadUrl: created.uploadUrl,
           replayId,
           videoId: created.videoId,
           uploadToken: created.uploadToken,
@@ -361,11 +432,16 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
         setUploadingVideoId(record.videoId);
         void queryClient.invalidateQueries({ queryKey: ["/api/admin/bunny/videos"] });
       }
-      beginTusUpload(file, record, credentials, resume);
+      beginTusUpload(source, record, credentials, true);
     } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      const details = error as { code?: string; videos?: Array<{ id: string; title: string }>; total?: number };
+      if (details.code === "BUNNY_REVIEW_REQUIRED" && details.videos) {
+        setReview({ videos: details.videos, total: details.total || details.videos.length }); setReviewConfirmed(false);
+      }
       setUploadPhase("error");
       setUploadError(error instanceof Error ? error.message : "Couldn’t prepare the upload.");
-    }
+    } finally { preparingRef.current = false; setPreparing(false); checkAbort.current = null; }
   }
 
   async function selectVideo(video: BunnyVideo) {
@@ -385,6 +461,8 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   }
 
   function chooseFile(nextFile: File | undefined) {
+    if (preparingRef.current) return;
+    setReview(null); setReviewConfirmed(false); setReuseNotice("");
     setFileError("");
     if (!nextFile) return;
     if (!fileTypeAllowed(nextFile)) {
@@ -436,6 +514,7 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   }
 
   function requestClose(nextOpen: boolean) {
+    if (!nextOpen && preparingRef.current) checkAbort.current?.abort();
     if (nextOpen) {
       setOpen(true);
       return;
@@ -622,18 +701,18 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
                   <div className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="bunny-video-file">Video file</Label>
-                      <Input id="bunny-video-file" type="file" accept="video/*,.mp4,.mov,.mkv,.webm,.m4v,.avi" disabled={activeUpload} onChange={(event) => chooseFile(event.target.files?.[0])} />
+                      <Input id="bunny-video-file" type="file" accept="video/*,.mp4,.mov,.mkv,.webm,.m4v,.avi" disabled={activeUpload || preparing} onChange={(event) => chooseFile(event.target.files?.[0])} />
                       <p className="text-xs text-muted-foreground">Video formats up to 20 GiB. Keep your original file for fallback and transcript work.</p>
                       {file && <p className="text-xs text-muted-foreground">{file.name} · {formatBytes(file.size)}</p>}
                       {fileError && <p role="alert" className="text-sm text-destructive">{fileError}</p>}
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="bunny-video-title">Video title</Label>
-                      <Input id="bunny-video-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} placeholder="Replay title" disabled={activeUpload} />
+                      <Input id="bunny-video-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} placeholder="Replay title" disabled={activeUpload || preparing} />
                     </div>
                     <div className="space-y-2">
                       <Label>Destination collection</Label>
-                      <Select value={collectionId} onValueChange={setCollectionId}>
+                      <Select value={collectionId} onValueChange={setCollectionId} disabled={activeUpload || preparing}>
                         <SelectTrigger aria-label="Upload destination collection"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="all">Unassigned</SelectItem>
@@ -649,11 +728,19 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
                       </div>
                     )}
                     {uploadError && <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{uploadError}</div>}
+                    {preparing && <p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Checking file and Bunny for duplicates — {checkProgress}% <Button size="sm" variant="ghost" onClick={() => checkAbort.current?.abort()}>Cancel check</Button></p>}
+                    {reuseNotice && <p role="status" className="rounded-md border p-3 text-sm">{reuseNotice}</p>}
+                    {review && <div className="space-y-3 rounded-md border border-amber-500 p-3 text-sm">
+                      <p>Automatic matching cannot verify {review.total} older recording(s) yet. Run <strong>Bunny duplicate checks</strong> in Vault Manager first. If Bunny has no retained original, manually check the recordings listed below.</p>
+                      <ul className="max-h-40 overflow-y-auto list-disc pl-5">{review.videos.map(video => <li key={video.id}>{video.title}</li>)}</ul>
+                      {review.total <= review.videos.length && <><label className="flex items-start gap-2"><input type="checkbox" checked={reviewConfirmed} onChange={event => setReviewConfirmed(event.target.checked)} />I checked these recordings and this file is different. I understand automatic matching cannot verify them.</label>
+                      <Button type="button" variant="outline" disabled={!reviewConfirmed || preparing} onClick={() => void startUpload(false, review.videos.map(video => video.id))}>Continue after manual review</Button></>}
+                    </div>}
                     {uploadPhase === "paused" && file && uploadRecord?.fingerprint === fileFingerprint(file) && <p className="rounded-md border border-amber-300/70 bg-amber-50/60 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">A resumable upload for this exact file was found. Resume uses the same Bunny video.</p>}
                     {uploadPhase === "ready" && <p className="rounded-md border border-emerald-300/70 bg-emerald-50/60 p-3 text-sm text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">Ready in Bunny. Select “Use this video.” The selected video will be saved to this replay.</p>}
                     {uploadPhase === "failed" && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">This Bunny video failed and won’t be retried or reused. Start a new upload to create another video.</p>}
                     <div className="flex flex-wrap gap-2">
-                      {activeUpload ? (
+                      {preparing || review ? null : activeUpload ? (
                         <>
                           <Button type="button" variant="outline" className="gap-2" onClick={() => pauseUpload()}><Pause className="h-4 w-4" /> Pause</Button>
                           <Button type="button" variant="ghost" className="gap-2 text-destructive hover:text-destructive" onClick={cancelUpload}><X className="h-4 w-4" /> Cancel upload</Button>
