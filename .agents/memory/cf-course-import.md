@@ -54,6 +54,12 @@ Recover recognizable lesson HTML into draft content, common video URLs, thumbnai
 
 ## Import performance rule
 
+Keep the SSO browser short-lived and bound the entire selected-lesson recovery step, including Chromium shutdown. SSO cookie recovery does not need Puppeteer's network-event tracking.
+
+**Why:** Production hung in Chromium's `Network.enable` during page creation, and a Vault import exceeded the roughly five-minute request limit. A navigation timeout alone does not cover page creation or browser shutdown.
+
+**How to apply:** Preserve the bounded browser lifecycle and bypass unnecessary network tracking for this cookie-only handoff. Abort upstream recovery when its batch deadline expires; fail before saving unrecoverable lessons, and retain valid previously recovered content when a refresh is unavailable.
+
 Load the course outline from the ClickFunnels API without crawling lesson pages; recover protected page content only for lessons selected at import time.
 
 **Why:** The course has hundreds of server-generated lesson pages, each taking several seconds. Crawling every page before showing the selection screen made a 2–3 second outline load take minutes.

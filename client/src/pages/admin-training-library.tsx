@@ -12,7 +12,6 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from "@/hooks/use-toast";
 import { Checkbox } from "@/components/ui/checkbox";
 import { VaultBulkDeleteDialog, type VaultDeleteTarget } from "@/components/vault-bulk-delete-dialog";
-import { BunnyDuplicateScan } from "@/components/bunny-duplicate-scan";
 
 type Replay = { id: string; title: string; description?: string | null; category?: string | null; status: "draft" | "published"; durationMinutes?: number | null; tags?: string[] | null; sortOrder?: number };
 type ReplayCategory = { id: string; name: string; replayCount: number };
@@ -138,7 +137,6 @@ export default function AdminTrainingLibraryPage() {
           <Button onClick={() => create.mutate()} disabled={create.isPending} className="shadow-sm"><Plus className="mr-2 h-4 w-4" />New replay</Button>
         </div>
       </header>
-      <BunnyDuplicateScan />
       <section className="mb-5 grid gap-3 sm:grid-cols-3">
         {[["Total replays", allReplays.length, "Catalog records"], ["Published", published, "Visible to members"], ["Drafts", allReplays.length - published, "Still in preparation"]].map(([label, count, detail]) => <div key={label as string} className="rounded-xl border border-violet-100 bg-white/80 px-4 py-3 shadow-sm"><p className="text-xs font-semibold uppercase tracking-wider text-slate-500">{label}</p><div className="mt-1 flex items-baseline gap-2"><strong className="text-2xl text-slate-950">{count}</strong><span className="text-xs text-slate-500">{detail}</span></div></div>)}
       </section>

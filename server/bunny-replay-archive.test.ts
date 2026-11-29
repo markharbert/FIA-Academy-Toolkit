@@ -129,7 +129,7 @@ test("normal browsing and upload routes exclude the archive", async (t) => {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ title: "Replacement", collectionId: folder, filetype: "video/mp4", size: 1000 }),
   });
-  assert.equal(upload.status, 400); // Fingerprint-less uploads are rejected before provider access.
+  assert.equal(upload.status, 409);
 });
 
 test("archive API requires admin access and the exact typed confirmation", async (t) => {

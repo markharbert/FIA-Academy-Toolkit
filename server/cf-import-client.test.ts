@@ -9,6 +9,40 @@ import {
   type CfTreeNode,
 } from "./cf-import-client";
 
+test("a failed refresh preserves already recovered video and content", async () => {
+  const originalFetch = globalThis.fetch;
+  const lesson: CfTreeNode = { type: "lesson", cfId: "retained", title: "Retained", published: true, sortOrder: 0,
+    videoUrl: "https://www.youtube.com/embed/retained", content: "<p>Recovered notes</p>", children: [] };
+  globalThis.fetch = async () => new Response(JSON.stringify({ body: null }), { headers: { "content-type": "application/json" } });
+  try {
+    await recoverSelectedCfLessonTree([lesson]);
+    assert.equal(lesson.videoUrl, "https://www.youtube.com/embed/retained");
+    assert.equal(lesson.content, "<p>Recovered notes</p>");
+    assert.equal(lesson.recoveryStatus, "partial");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("unavailable content fails before empty trainings can be saved", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ body: null }), { headers: { "content-type": "application/json" } });
+  try {
+    await assert.rejects(recoverSelectedCfLessonTree([{ type: "lesson", cfId: "empty", title: "Empty", published: true, sortOrder: 0, children: [] }]), /No trainings were saved/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a stuck import aborts upstream work at the batch deadline", async () => {
+  const originalFetch = globalThis.fetch;
+  let signal: AbortSignal | undefined;
+  globalThis.fetch = async (_input, init) => {
+    signal = init?.signal ?? undefined;
+    return new Promise((_resolve, reject) => signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+  };
+  try {
+    await assert.rejects(recoverSelectedCfLessonTree([{ type: "lesson", cfId: "slow", title: "Slow", published: true, sortOrder: 0, children: [] }], undefined, undefined, 20), /timed out.*No trainings were saved/);
+    assert.equal(signal?.aborted, true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("extracts a Vimeo player URL and preserves its private-video token", () => {
   assert.equal(
     extractVimeoUrl('<iframe src="https://player.vimeo.com/video/123456789?h=private-token"></iframe>'),

@@ -13,8 +13,9 @@ import {
   CF_WORKSPACE_ID,
   generateCfSsoUrl,
 } from "./clickfunnels";
-import { CHROMIUM_LAUNCH_ARGS, getChromiumPath } from "./puppeteerCapture";
+import { getChromiumPath } from "./puppeteerCapture";
 import { extractVimeoVideoId, getVimeoVideoMetadata } from "./vimeo";
+import { CF_RECOVERY_BROWSER_OPTIONS, withCfRecoveryBrowser } from "./cf-recovery-browser";
 
 const baseUrl = () => `https://${CF_WORKSPACE_DOMAIN}/api/v2`;
 const authHeaders = () => ({
@@ -97,6 +98,7 @@ export interface CfTreeNode {
   sortOrder: number;
   videoUrl?: string;
   content?: string | null;
+  description?: string | null;
   thumbnailUrl?: string | null;
   resources?: CfRecoveredResource[];
   recoveryStatus?: CfContentRecoveryStatus;
@@ -119,7 +121,7 @@ export interface CfCourseStructure {
 
 // ─── Core fetch with retry on 429 / 5xx ─────────────────────────────────────
 
-async function cfGet(path: string): Promise<any> {
+async function cfGet(path: string, signal?: AbortSignal): Promise<any> {
   if (!CF_WORKSPACE_DOMAIN || !CF_API_TOKEN) {
     throw new Error("CF_WORKSPACE_DOMAIN or CF_API_TOKEN is not configured");
   }
@@ -127,8 +129,11 @@ async function cfGet(path: string): Promise<any> {
 
   let lastErr: Error = new Error("CF API request failed");
   for (let attempt = 0; attempt < 4; attempt++) {
+    signal?.throwIfAborted();
     if (attempt > 0) await new Promise(r => setTimeout(r, 500 * Math.pow(2, attempt - 1)));
-    const res = await fetch(url, { headers: authHeaders() });
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(15_000);
+    const res = await fetch(url, { headers: authHeaders(), signal: signal ? AbortSignal.any([timeout, signal]) : timeout });
     if (res.status === 429 || res.status >= 500) {
       lastErr = new Error(`CF API ${res.status} from ${path}`);
       continue;
@@ -357,6 +362,7 @@ async function fetchCfLessonPage(
 async function fetchCfLessonPageUrl(
   initialUrl: URL,
   session?: CfRecoverySession,
+  signal?: AbortSignal,
 ): Promise<{ html: string; url: string } | null> {
   if (!CF_SSO_DOMAIN) return null;
   let origin: URL;
@@ -375,13 +381,14 @@ async function fetchCfLessonPageUrl(
           ? authenticatedLessonPageHeaders(session)
           : { ...authHeaders(), Accept: "text/html,application/xhtml+xml" },
         redirect: "manual",
-        signal: AbortSignal.timeout(15_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
       });
       if (response.status >= 300 && response.status < 400) {
         const location: string | null = response.headers.get("location");
         if (!location) return null;
         const nextUrl: URL = new URL(location, url);
         if (nextUrl.origin !== origin.origin) return null;
+        if (nextUrl.pathname.startsWith("/contacts/sign_in")) return null;
         url = nextUrl;
         continue;
       }
@@ -425,7 +432,6 @@ async function createAuthenticatedRecoverySession(
   targetPath: string | null,
 ): Promise<CfRecoverySession | null> {
   if (!email || !targetPath || !CF_SSO_DOMAIN) return null;
-  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
   try {
     const targetUrl = new URL(targetPath, `https://${CF_SSO_DOMAIN}`);
     if (targetUrl.hostname !== CF_SSO_DOMAIN) {
@@ -433,11 +439,10 @@ async function createAuthenticatedRecoverySession(
     }
     const targetUrlString = targetUrl.toString();
     const ssoUrl = generateCfSsoUrl(email, targetUrlString);
-    browser = await puppeteer.launch({
+    return await withCfRecoveryBrowser(() => puppeteer.launch({
+      ...CF_RECOVERY_BROWSER_OPTIONS,
       executablePath: getChromiumPath(),
-      args: CHROMIUM_LAUNCH_ARGS,
-      headless: true,
-    });
+    }), async browser => {
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 900 });
     await page.goto(ssoUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -459,17 +464,18 @@ async function createAuthenticatedRecoverySession(
       userAgent: await page.evaluate(() => navigator.userAgent),
       referer: targetUrlString,
     };
+    });
   } catch (error) {
-    console.warn("[CF Import] Authenticated browser recovery unavailable:", error instanceof Error ? error.message : error);
+    // Browser errors can contain the signed SSO URL. Never log that URL.
+    console.warn("[CF Import] Authenticated browser recovery unavailable; attempting API content only.");
     return null;
-  } finally {
-    if (browser) await browser.close().catch(() => undefined);
   }
 }
 
 async function recoverTreeLesson(
   node: CfTreeNode,
   session?: CfRecoverySession,
+  signal?: AbortSignal,
 ): Promise<void> {
   const startedAt = Date.now();
   let apiDurationMs = 0;
@@ -478,7 +484,7 @@ async function recoverTreeLesson(
   let apiBody: string | null = null;
   const apiStartedAt = Date.now();
   try {
-    const raw = await cfGet(`/courses/lessons/${encodeURIComponent(node.cfId)}`);
+    const raw = await cfGet(`/courses/lessons/${encodeURIComponent(node.cfId)}`, signal);
     const lesson = raw?.data ?? raw;
     apiBody = typeof lesson?.body === "string" ? lesson.body : null;
   } catch {
@@ -492,7 +498,7 @@ async function recoverTreeLesson(
     const pageStartedAt = Date.now();
     try {
       const sourceUrl = new URL(node.sourceUrl);
-      const page = await fetchCfLessonPageUrl(sourceUrl, session);
+      const page = await fetchCfLessonPageUrl(sourceUrl, session, signal);
       if (page && !isUnavailableLessonHtml(page.html)) {
         const pageRecovered = extractCfLessonContent(page.html, page.url);
         if (pageRecovered.status !== "unavailable") recovered = pageRecovered;
@@ -504,18 +510,21 @@ async function recoverTreeLesson(
     }
   }
 
-  node.videoUrl = recovered.videoUrl ?? undefined;
-  node.content = recovered.content;
-  node.description = recovered.description;
-  node.thumbnailUrl = recovered.thumbnailUrl;
-  node.resources = recovered.resources;
-  node.recoveryStatus = recovered.status;
+  node.videoUrl = recovered.videoUrl ?? node.videoUrl;
+  node.content = recovered.content ?? node.content;
+  node.description = recovered.description ?? node.description;
+  node.thumbnailUrl = recovered.thumbnailUrl ?? node.thumbnailUrl;
+  if (recovered.resources.length) node.resources = recovered.resources;
+  node.recoveryStatus = recovered.status !== "unavailable" ? recovered.status
+    : node.videoUrl || node.content || node.resources?.length ? "partial" : "unavailable";
 
   const vimeoId = node.videoUrl ? extractVimeoVideoId(node.videoUrl) : null;
   if (vimeoId && (!node.description || !node.thumbnailUrl)) {
     const vimeoStartedAt = Date.now();
     try {
-      const metadata = await getVimeoVideoMetadata(vimeoId);
+      const metadata = await (signal
+        ? abortableRecovery(getVimeoVideoMetadata(vimeoId), signal)
+        : getVimeoVideoMetadata(vimeoId));
       node.description ||= metadata.description;
       node.thumbnailUrl ||= metadata.thumbnailUrl;
     } catch {
@@ -538,6 +547,7 @@ export async function recoverSelectedCfLessonTree(
   tree: CfTreeNode[],
   recoveryEmail?: string,
   onProgress: (completed: number, total: number) => void = () => undefined,
+  timeoutMs = 120_000,
 ): Promise<CfTreeNode[]> {
   const lessons: CfTreeNode[] = [];
   const collect = (nodes: CfTreeNode[]) => {
@@ -549,24 +559,46 @@ export async function recoverSelectedCfLessonTree(
   collect(tree);
   if (!lessons.length) return tree;
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(new Error("ClickFunnels recovery timed out. No trainings were saved. Select fewer lessons and try again.")), timeoutMs);
+  try {
   const recoveryTarget = lessons.find((lesson) => lesson.sourceUrl)?.sourceUrl ?? null;
   const session = recoveryEmail && recoveryTarget
-    ? await createAuthenticatedRecoverySession(recoveryEmail, recoveryTarget)
+    ? await abortableRecovery(createAuthenticatedRecoverySession(recoveryEmail, recoveryTarget), controller.signal)
     : null;
   let completed = 0;
   const queue = [...lessons];
   const workerCount = Math.min(session ? 12 : 8, lessons.length);
   const workers = Array.from({ length: workerCount }, async () => {
     while (true) {
+      controller.signal.throwIfAborted();
       const lesson = queue.shift();
       if (!lesson) break;
-      await recoverTreeLesson(lesson, session ?? undefined);
+      await recoverTreeLesson(lesson, session ?? undefined, controller.signal);
+      controller.signal.throwIfAborted();
       completed += 1;
       onProgress(completed, lessons.length);
     }
   });
-  await Promise.all(workers);
+  await abortableRecovery(Promise.all(workers), controller.signal);
+  const unavailable = lessons.filter(lesson => lesson.recoveryStatus === "unavailable");
+  if (unavailable.length) {
+    throw new Error(`ClickFunnels content could not be recovered for ${unavailable.length} selected lesson(s). No trainings were saved. Try a smaller selection and make sure your admin email can access these lessons in ClickFunnels.`);
+  }
   return tree;
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+}
+
+function abortableRecovery<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) { work.catch(() => undefined); return abort(); }
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 async function recoverLessonContent(

@@ -5,14 +5,13 @@ type BunnyConfig = { apiKey: string; libraryId: string; tokenKey?: string };
 export type BunnyRawVideo = {
   guid: string; title: string; status: number; length: number; videoLibraryId: number;
   collectionId?: string; thumbnailUrl?: string | null; encodeProgress?: number;
-  metaTags?: Array<{ property: string; value: string }> | null;
 };
 type BunnyList<T> = { items: T[]; totalItems: number; currentPage: number; itemsPerPage: number };
 type PlayData = { thumbnailUrl?: string; originalUrl?: string; videoPlaylistUrl?: string; enableDRM?: boolean };
 type UploadClaim = { actor: string; replay: string; video: string; library: string; expires: number };
 
 export class BunnyError extends Error {
-  constructor(message: string, public status = 502, public upstreamStatus?: number) { super(message); }
+  constructor(message: string, public status = 502) { super(message); }
 }
 
 export function bunnyConfiguration() {
@@ -48,7 +47,7 @@ export class BunnyStream {
       throw new BunnyError("Bunny Stream could not be reached. Please retry.");
     }
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) throw new BunnyError("Bunny rejected access. Check the video library API key and, for protected playback, BUNNY_STREAM_TOKEN_KEY.", 502, response.status);
+      if (response.status === 401 || response.status === 403) throw new BunnyError("Bunny rejected access. Check the video library API key and, for protected playback, BUNNY_STREAM_TOKEN_KEY.");
       if (response.status === 404) throw new BunnyError("This Bunny video or collection was not found.", 404);
       if (response.status === 429) throw new BunnyError("Bunny is receiving too many requests. Please wait and retry.", 429);
       throw new BunnyError(`Bunny Stream could not complete the request (${response.status}).`);
@@ -105,27 +104,6 @@ export class BunnyStream {
     if (search) params.set("search", search);
     const result = await this.request<BunnyList<BunnyRawVideo>>(`/videos?${params}`);
     return { items: result.items.map((video) => this.publicVideo(video)), hasMore: page * 24 < result.totalItems };
-  }
-
-  async catalog(): Promise<BunnyRawVideo[]> {
-    const all: BunnyRawVideo[] = [];
-    for (let page = 1; page <= 100; page++) {
-      const result = await this.request<BunnyList<BunnyRawVideo>>(`/videos?page=${page}&itemsPerPage=1000`);
-      if (!Array.isArray(result.items) || !Number.isFinite(result.totalItems)) throw new BunnyError("Bunny returned an incomplete catalog. No new upload was created.");
-      all.push(...result.items);
-      if (all.length >= result.totalItems) return all;
-      if (!result.items.length) break;
-    }
-    throw new BunnyError("Could not finish checking the Bunny catalog. No new upload was created.");
-  }
-
-  async stampFingerprint(video: BunnyRawVideo, sha256: string) {
-    const current = await this.rawVideo(video.guid);
-    const metaTags = [...(current.metaTags || []).filter(tag => tag.property !== "fia_file_sha256"), { property: "fia_file_sha256", value: sha256 }];
-    const result = await this.request<{ success: boolean }>(`/videos/${encodeURIComponent(video.guid)}`, {
-      method: "POST", body: JSON.stringify({ metaTags }),
-    });
-    if (!result.success) throw new BunnyError("Bunny did not confirm the file fingerprint. Retry will use the same video.");
   }
 
   rawVideo(id: string) {
@@ -224,14 +202,9 @@ export class BunnyStream {
 
   async createUpload(actor: string, replay: string, title: string, collectionId?: string) {
     const video = await this.request<BunnyRawVideo>("/videos", { method: "POST", body: JSON.stringify({ title, ...(collectionId ? { collectionId } : {}) }) });
-    return this.uploadCredentials(actor, replay, video.guid);
-  }
-
-  uploadCredentials(actor: string, replay: string, videoId: string) {
-    if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(videoId)) throw new BunnyError("Bunny did not return a valid video ID. Retry to reconcile this upload.");
-    const claim: UploadClaim = { actor, replay, video: videoId, library: this.libraryId, expires: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60 };
+    const claim: UploadClaim = { actor, replay, video: video.guid, library: this.libraryId, expires: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60 };
     const encoded = Buffer.from(JSON.stringify(claim)).toString("base64url");
-    return this.credentials(videoId, `${encoded}.${this.signClaim(encoded)}`);
+    return this.credentials(video.guid, `${encoded}.${this.signClaim(encoded)}`);
   }
 
   async authorizeUpload(actor: string, replay: string, videoId: string, token: string) {
