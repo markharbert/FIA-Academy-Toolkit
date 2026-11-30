@@ -14096,7 +14096,7 @@ Respond with JSON only: {"subject": "...", "body": "..."}`;
       if (!lesson) return res.status(404).json({ message: "Not found" });
       const videoId = lesson.videoUrl ? extractVimeoVideoId(lesson.videoUrl) : null;
       await pool.query(`UPDATE course_video_migrations SET transcript_status='skipped',
-        transcript_error=NULL,transcript_draft=NULL WHERE lesson_id=$1`, [lesson.id]);
+        transcript_error=NULL,transcript_draft=NULL,transcript_segments=NULL WHERE lesson_id=$1`, [lesson.id]);
       const saved = await storage.updateCourseLesson(req.params.id, {
         transcriptText: null,
         transcriptLanguage: null,

@@ -6,7 +6,7 @@ import { BunnyError } from "./bunny";
 export async function markManualCourseTranscript(lessonId: string) {
   await pool.query(`UPDATE course_video_migrations SET
     transcript_status=CASE WHEN status='completed' THEN 'complete' ELSE 'pending' END,
-    transcript_error=NULL,transcript_draft=NULL,transcript_attempts=0,
+    transcript_error=NULL,transcript_draft=NULL,transcript_segments=NULL,transcript_attempts=0,
     transcript_next_attempt_at=NULL WHERE lesson_id=$1`, [lessonId]);
 }
 

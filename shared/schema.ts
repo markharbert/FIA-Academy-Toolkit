@@ -2312,6 +2312,15 @@ export const courseLessons = pgTable("course_lessons", {
   updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
 export type LessonTranscriptCue = { startSeconds: number; endSeconds?: number; text: string };
+export type CourseTranscriptSegments = {
+  version: 1;
+  libraryId: string;
+  bunnyId: string;
+  segmentDurationSeconds: number;
+  segmentCount: number;
+  sourceDurationSeconds: number | null;
+  segments: { text: string; language: string; cues: LessonTranscriptCue[] }[];
+};
 export const bunnyCaptionSync = pgTable("bunny_caption_sync", {
   videoUrl: text("video_url").primaryKey(),
   fingerprint: text("fingerprint"),
@@ -2328,6 +2337,7 @@ export const courseVideoMigrations = pgTable("course_video_migrations", {
   transcriptAttempts: integer("transcript_attempts").notNull().default(0),
   transcriptNextAttemptAt: timestamp("transcript_next_attempt_at"),
   transcriptDraft: jsonb("transcript_draft").$type<{ text: string; language: string; cues: LessonTranscriptCue[]; source: string }>(),
+  transcriptSegments: jsonb("transcript_segments").$type<CourseTranscriptSegments>(),
   sourceOnly: boolean("source_only").notNull().default(false),
   publishWhenReady: boolean("publish_when_ready").notNull().default(false),
   lessonId: varchar("lesson_id").primaryKey().references(() => courseLessons.id, { onDelete: "cascade" }),

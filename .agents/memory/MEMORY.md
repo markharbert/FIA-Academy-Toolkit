@@ -51,3 +51,5 @@
 - [Bunny caption languages](bunny-caption-languages.md) — Vimeo's private-use auto-caption tags are valid; normalize only the Bunny copy, preserving saved transcript metadata.
 - [Database lock capacity](database-lock-capacity.md) — release pooled connections while waiting for locks; queued user actions need independent requested/completed generations.
 - [Postmaster API compatibility](postmaster-api-compatibility.md) — Google retired the legacy API; use the current data model and do not treat every 403 as missing consent.
+- [Database schema drift safety](database-schema-drift-safety.md) — unrestricted Drizzle pushes can delete populated runtime-managed tables; inspect the diff and never force unrelated losses.
+- [Pooled advisory lock safety](pooled-advisory-lock-safety.md) — release connections before waiting or reject contention; blocking advisory-lock waiters can deadlock the entire pool.

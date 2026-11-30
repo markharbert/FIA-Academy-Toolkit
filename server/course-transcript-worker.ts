@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
+import type { CourseTranscriptSegments } from "../shared/schema";
 import { pool } from "./db";
 import { BunnyStream, bunnyConfiguration } from "./bunny";
 import { bunnyEmbedUrl } from "../shared/bunny-video";
@@ -13,12 +15,29 @@ import { withCourseTranscriptLock } from "./course-transcript-lock";
 let running: Promise<void> | undefined;
 let timer: ReturnType<typeof setInterval> | undefined;
 const directory = path.join(process.cwd(), "generated-artifacts", "course-transcripts");
+const segmentDurationSeconds = 600;
+// Bump the version if audio encoding, timestamp offsets, or segmentation changes.
+const checkpointSchema = z.object({
+  version: z.literal(1),
+  libraryId: z.string(),
+  bunnyId: z.string(),
+  segmentDurationSeconds: z.number().finite().positive(),
+  segmentCount: z.number().int().positive(),
+  sourceDurationSeconds: z.number().finite().nonnegative().nullable(),
+  segments: z.array(z.object({
+    text: z.string(),
+    language: z.string(),
+    cues: z.array(z.object({ startSeconds: z.number().finite().nonnegative(), text: z.string() })),
+  })),
+});
 
 type Dependencies = {
   lock?: typeof withCourseTranscriptLock;
   bunny?: Pick<BunnyStream, "libraryId" | "syncChapters" | "transcriptSource">;
   transcript?: typeof getImportedVideoTranscript;
   chapters?: typeof generateLessonChapters;
+  extract?: typeof extractRemoteAudioSegments;
+  transcribe?: typeof transcribeAudioWithTimestamps;
 };
 
 export async function processCourseTranscript(lessonId: string, deps: Dependencies = {}) {
@@ -40,7 +59,7 @@ export async function processCourseTranscript(lessonId: string, deps: Dependenci
         transcript_attempts=transcript_attempts+1,transcript_error=NULL WHERE lesson_id=$1`, [lessonId]);
       if (row.transcript_text?.trim()) {
         if (row.transcript_chapters?.length) await bunny.syncChapters(row.bunny_id, row.transcript_chapters);
-        await client.query("UPDATE course_video_migrations SET transcript_status='complete',transcript_error=NULL,transcript_draft=NULL,transcript_next_attempt_at=NULL WHERE lesson_id=$1", [lessonId]);
+        await client.query("UPDATE course_video_migrations SET transcript_status='complete',transcript_error=NULL,transcript_draft=NULL,transcript_segments=NULL,transcript_next_attempt_at=NULL WHERE lesson_id=$1", [lessonId]);
         return;
       }
       const videoId = extractVimeoVideoId(row.source_url);
@@ -48,15 +67,36 @@ export async function processCourseTranscript(lessonId: string, deps: Dependenci
       const transcript = row.transcript_draft || await (deps.transcript || getImportedVideoTranscript)(videoId, async () => {
         const source = await bunny.transcriptSource(row.bunny_id);
         await fs.mkdir(directory, { recursive: true });
-        const extracted = await extractRemoteAudioSegments(source.link, directory,
-          prefix, 600,
+        const extracted = await (deps.extract || extractRemoteAudioSegments)(source.link, directory,
+          prefix, segmentDurationSeconds,
           source.durationMinutes ? source.durationMinutes * 60 : undefined, undefined, source.referer);
         files.push(...(extracted.segmentPaths || []));
         if (!extracted.success || !extracted.segmentPaths?.length) throw new Error("The imported video's audio could not be extracted.");
-        const segments = [];
-        for (let index = 0; index < extracted.segmentPaths.length; index++) {
-          segments.push(await withAutomaticTranscriptionSlot(() => transcribeAudioWithTimestamps(
-            extracted.segmentPaths![index], index * (extracted.segmentDurationSeconds || 600))));
+        const identity = {
+          version: 1 as const,
+          libraryId: row.library_id,
+          bunnyId: row.bunny_id,
+          segmentDurationSeconds: extracted.segmentDurationSeconds || segmentDurationSeconds,
+          segmentCount: extracted.segmentPaths.length,
+          sourceDurationSeconds: source.durationMinutes ? source.durationMinutes * 60 : null,
+        };
+        const previous = checkpointSchema.safeParse(row.transcript_segments);
+        const checkpoint: CourseTranscriptSegments = previous.success &&
+          Object.entries(identity).every(([key, value]) => previous.data[key as keyof typeof identity] === value) &&
+          previous.data.segments.length <= identity.segmentCount
+          ? previous.data : { ...identity, segments: [] };
+        // Discard incompatible progress before doing any more paid work. Never
+        // persist temporary paths, signed source URLs, or provider responses.
+        const saveCheckpoint = () => client.query(
+          "UPDATE course_video_migrations SET transcript_segments=$2::jsonb WHERE lesson_id=$1",
+          [lessonId, JSON.stringify(checkpoint)]);
+        await saveCheckpoint();
+        const segments = checkpoint.segments;
+        for (let index = segments.length; index < extracted.segmentPaths.length; index++) {
+          segments.push(await withAutomaticTranscriptionSlot(() => (deps.transcribe || transcribeAudioWithTimestamps)(
+            extracted.segmentPaths![index], index * identity.segmentDurationSeconds)));
+          // Commit each successful section before requesting the next one.
+          await saveCheckpoint();
         }
         return {
           text: segments.map(segment => segment.text).join(" "),
@@ -80,7 +120,7 @@ export async function processCourseTranscript(lessonId: string, deps: Dependenci
         JSON.stringify(transcript.cues), JSON.stringify(chapters), expectedUrl,
         row.transcript_text || "", row.transcript_updated_at]);
       if (!saved.rowCount) throw new Error("The lesson transcript or video changed. Newer edits were preserved.");
-      await client.query("UPDATE course_video_migrations SET transcript_status='complete',transcript_error=NULL,transcript_next_attempt_at=NULL,transcript_draft=NULL WHERE lesson_id=$1", [lessonId]);
+      await client.query("UPDATE course_video_migrations SET transcript_status='complete',transcript_error=NULL,transcript_next_attempt_at=NULL,transcript_draft=NULL,transcript_segments=NULL WHERE lesson_id=$1", [lessonId]);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Automatic transcription failed.";
       const transient = /429|quota|rate limit|temporar|timeout|timed out|50[234]|fetch failed/i.test(message);

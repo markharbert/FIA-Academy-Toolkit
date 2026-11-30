@@ -7,6 +7,7 @@ import { BunnyStream } from "./bunny";
 import { withBunnyAttachmentLock } from "./bunny-attachment-lock";
 import { registerBunnyRoutes } from "./bunny-routes";
 import { pool } from "./db";
+import pg from "pg";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const folder = "22222222-2222-4222-8222-222222222222";
@@ -183,7 +184,7 @@ test("shared-reference SQL detects replays, course lessons and active imports wi
   } finally { client.release(true); }
 });
 
-test("the database lock serializes overlapping archive and attachment operations", async () => {
+test("the database lock serializes overlapping changes without reserving waiting connections", async () => {
   const order: string[] = [];
   let entered!: () => void;
   const start = new Promise<void>(resolve => { entered = resolve; });
@@ -198,4 +199,39 @@ test("the database lock serializes overlapping archive and attachment operations
   } finally { finish(); }
   await Promise.all([first, second]);
   assert.deepEqual(order, ["archive", "attachment"]);
+});
+
+test("more overlapping video changes than pool slots cannot block protected or unrelated queries", { timeout: 5000 }, async () => {
+  const connectionPool = new pg.Pool({ ...pool.options, max: 10, connectionTimeoutMillis: 500 });
+  let entered!: () => void, finish!: () => void;
+  const start = new Promise<void>(resolve => { entered = resolve; });
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  try {
+    const owner = withBunnyAttachmentLock(async () => {
+      entered();
+      await gate;
+      // Real protected handlers query through the pool, not the lock client.
+      return connectionPool.query("SELECT 1 AS available");
+    }, connectionPool);
+    await start;
+    let completed = 0;
+    const overlapping = Array.from({ length: 20 }, () =>
+      withBunnyAttachmentLock(async () => {
+        const result = await connectionPool.query("SELECT 1 AS available");
+        assert.equal(result.rows[0].available, 1);
+        completed++;
+      }, connectionPool));
+    const unrelated = connectionPool.query("SELECT 1 AS available");
+    try {
+      assert.equal((await unrelated).rows[0].available, 1);
+    } finally { finish(); }
+    await Promise.all(overlapping);
+    assert.equal(completed, 20);
+    assert.equal((await owner).rows[0].available, 1);
+    assert.equal((await unrelated).rows[0].available, 1);
+    assert.equal(await withBunnyAttachmentLock(async () => "released", connectionPool), "released");
+  } finally {
+    finish?.();
+    await connectionPool.end();
+  }
 });
