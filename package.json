@@ -5,6 +5,7 @@
   "license": "MIT",
   "scripts": {
     "test:bunny-browser": "node --import tsx --test --test-concurrency=1 scripts/bunny-upload-browser.test.ts",
+    "test:database-recovery": "vitest run --config vitest.database-recovery.config.ts",
     "test:postmaster": "node --import tsx --test server/postmaster-v2.test.ts",
     "test:postmaster:live": "tsx scripts/postmaster-live-contract.ts",
     "dev": "NODE_ENV=development tsx server/index.ts",
