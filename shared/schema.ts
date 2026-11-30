@@ -2440,6 +2440,25 @@ export type TrainingReplay = typeof trainingReplays.$inferSelect;
 export type InsertTrainingReplay = typeof trainingReplays.$inferInsert;
 export const insertTrainingReplaySchema = createInsertSchema(trainingReplays).omit({ id: true, createdAt: true, updatedAt: true });
 
+// A migration changes only video_url on the existing replay after a separate review.
+export const vaultVideoMigrations = pgTable("vault_video_migrations", {
+  replayId: varchar("replay_id").primaryKey().references(() => trainingReplays.id, { onDelete: "cascade" }),
+  sourceUrl: text("source_url").notNull(),
+  sourceKind: text("source_kind").notNull().$type<"vimeo" | "original">(),
+  collectionId: text("collection_id").notNull(),
+  libraryId: text("library_id").notNull(),
+  videoId: text("video_id"),
+  state: text("state").notNull().$type<"prepared" | "allocating" | "uploading" | "processing" | "ready" | "verified" | "completed" | "failed">(),
+  sourceMeta: jsonb("source_meta").$type<Record<string, unknown>>(),
+  error: text("error"),
+  approvedBy: varchar("approved_by").notNull(),
+  verifiedBy: varchar("verified_by"),
+  verifiedAt: timestamp("verified_at"),
+  completedAt: timestamp("completed_at"),
+  createdAt: timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
 export const trainingReplayTranscriptVersions = pgTable("training_replay_transcript_versions", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   replayId: varchar("replay_id").notNull().references(() => trainingReplays.id, { onDelete: "cascade" }),

@@ -4,6 +4,7 @@ export function connectBunnyPlayer(
   onTime: (seconds: number) => void,
   initialTime = 0,
   target: Window = window,
+  onPlaybackProgress?: (seconds: number) => void,
 ) {
   const origin = new URL(iframe.src).origin;
   const listener = `fia-${Math.random().toString(36).slice(2)}`;
@@ -34,6 +35,7 @@ export function connectBunnyPlayer(
       if (pendingTime > 0) seek(pendingTime);
     } else if (data.event === "timeupdate" && Number.isFinite(data.value?.seconds)) {
       onTime(data.value.seconds);
+      onPlaybackProgress?.(data.value.seconds);
     }
   };
   const loaded = () => send("addEventListener", "ready", `${listener}-ready`);

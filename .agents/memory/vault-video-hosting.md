@@ -62,3 +62,9 @@ Do not revive the canceled Bunny fingerprint/duplicate-scan feature.
 **Why:** The user explicitly excluded it from further importer work.
 
 **How to apply:** Keep import reliability and recovery changes separate from fingerprinting or duplicate-scanning features.
+
+Legacy Vault migration requires separate operator approvals for copying into a chosen Collection and for switching member playback after review. Never delete Vimeo originals automatically, and do not retire course Vimeo support as part of Vault migration.
+
+**Why:** The user explicitly required reviewed migration, preservation of existing replay data/history, and separate approval for any course Vimeo removal.
+
+**How to apply:** Keep the legacy Vault path until the live copies have been verified. Do not interpret delivery of migration tooling or successful encoding as permission to switch live replay URLs.

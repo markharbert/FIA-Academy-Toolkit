@@ -11,11 +11,14 @@ export const BunnyVideoPlayer = forwardRef<BunnyPlayerHandle, {
   title: string;
   initialTime?: number;
   onTimeUpdate?: (seconds: number) => void;
-}>(function BunnyVideoPlayer({ playbackEndpoint, title, initialTime = 0, onTimeUpdate }, ref) {
+  onPlaybackProgress?: (seconds: number) => void;
+}>(function BunnyVideoPlayer({ playbackEndpoint, title, initialTime = 0, onTimeUpdate, onPlaybackProgress }, ref) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const controller = useRef<ReturnType<typeof connectBunnyPlayer> | null>(null);
   const onTime = useRef(onTimeUpdate);
   onTime.current = onTimeUpdate;
+  const onProgress = useRef(onPlaybackProgress);
+  onProgress.current = onPlaybackProgress;
   const query = useQuery<{ url: string; expires: number }>({
     queryKey: [playbackEndpoint],
     queryFn: async () => {
@@ -36,7 +39,7 @@ export const BunnyVideoPlayer = forwardRef<BunnyPlayerHandle, {
   }), []);
   useEffect(() => {
     if (!iframe.current || !query.data?.url) return;
-    const player = connectBunnyPlayer(iframe.current, (seconds) => onTime.current?.(seconds), initialTime);
+    const player = connectBunnyPlayer(iframe.current, (seconds) => onTime.current?.(seconds), initialTime, window, (seconds) => onProgress.current?.(seconds));
     controller.current = player;
     return () => {
       player.dispose();

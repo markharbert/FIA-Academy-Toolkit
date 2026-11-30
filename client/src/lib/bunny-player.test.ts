@@ -18,7 +18,8 @@ test("Bunny chapters seek and transcript time updates use a scoped, cleaned-up p
     removeEventListener: (name: string) => listeners.delete(name),
   } as unknown as Window;
   const times: number[] = [];
-  const player = connectBunnyPlayer(iframe, (time) => times.push(time), 42, target);
+  const realProgress: number[] = [];
+  const player = connectBunnyPlayer(iframe, (time) => times.push(time), 42, target, (time) => realProgress.push(time));
   assert.equal(sent[0].value, "ready");
   const emit = (payload: any, origin = "https://player.mediadelivery.net", windowSource = source) =>
     listeners.get("message")?.({ origin, source: windowSource, data: JSON.stringify(payload) });
@@ -30,6 +31,7 @@ test("Bunny chapters seek and transcript time updates use a scoped, cleaned-up p
   assert.equal(times.at(-1), 43.5);
   player.seek(100);
   assert.equal(times.at(-1), 100);
+  assert.deepEqual(realProgress, [43.5], "seeking must not count as evidence of actual playback");
   emit({ context: "untrusted", event: "timeupdate", value: { seconds: 999 } });
   assert.equal(times.at(-1), 100);
   player.dispose();

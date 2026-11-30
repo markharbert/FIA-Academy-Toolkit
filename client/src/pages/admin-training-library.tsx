@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { useToast } from "@/hooks/use-toast";
 import { Checkbox } from "@/components/ui/checkbox";
 import { VaultBulkDeleteDialog, type VaultDeleteTarget } from "@/components/vault-bulk-delete-dialog";
+import { VaultVideoMigration } from "@/components/vault-video-migration";
 
 type Replay = { id: string; title: string; description?: string | null; category?: string | null; status: "draft" | "published"; durationMinutes?: number | null; tags?: string[] | null; sortOrder?: number };
 type ReplayCategory = { id: string; name: string; replayCount: number };
@@ -130,6 +131,7 @@ export default function AdminTrainingLibraryPage() {
       <header className="mb-6 flex flex-col gap-5 border-b border-violet-100 pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div><div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-violet-700"><Library className="h-4 w-4" /> Academy vault</div><h1 className="text-3xl font-extrabold tracking-tight text-slate-950">Vault Manager</h1><p className="mt-1 text-sm text-slate-600">Create, organize, and publish your replay catalog.</p></div>
         <div className="flex flex-wrap gap-2">
+          <VaultVideoMigration onCommitted={() => { void qc.invalidateQueries({ queryKey: ["/api/admin/training-replays"] }); }} />
           <Button variant="outline" onClick={() => setCategoriesOpen(true)} className="border-violet-200 bg-white/80 shadow-sm">
             <FolderCog className="mr-2 h-4 w-4 text-violet-600" />
             Manage categories

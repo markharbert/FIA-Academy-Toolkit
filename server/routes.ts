@@ -88,6 +88,8 @@ import { registerBunnyCaptionRoutes } from "./bunny-caption-worker";
 
 import { CfImportInputError, CfImportJobRunner, registerCfImportJobRoutes, startCfImportJobWorker } from "./cf-import-jobs";
 
+import { registerVaultMigrationRoutes } from "./vault-migration-routes";
+
 const openai = new OpenAI({
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -448,6 +450,7 @@ export async function registerRoutes(
       transcriptProcessingQueuedAt: null, transcriptProcessingStartedAt: null, transcriptProcessingNextAttemptAt: null,
     }, expectedUrl),
   });
+  registerVaultMigrationRoutes(app, requireAdmin);
 
   // -------------------
   // AUTH ROUTES

@@ -120,6 +120,27 @@ test("collection listing paginates and creation sends folder name", async () => 
   assert.deepEqual(JSON.parse(requests[2].body as string), { name: "Training Vault" });
 });
 
+test("migration allocation, reconciliation and streaming use a stable target rather than fetch-new-video", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const client = new BunnyStream(config, (async (url, init) => {
+    requests.push({ url: String(url), init });
+    if (init?.method === "PUT") return json({ success: true });
+    if (String(url).includes("?")) return json({ items: [{ ...rawVideo, title: "Vault migration replay", collectionId: COLLECTION }], totalItems: 1 });
+    return json({ ...rawVideo, collectionId: COLLECTION });
+  }) as typeof fetch);
+  await client.collection(COLLECTION);
+  await client.createMigrationVideo("Vault migration replay", COLLECTION);
+  assert.equal((await client.findMigrationVideo("Vault migration replay", COLLECTION))?.guid, VIDEO);
+  await client.uploadMigrationSource(VIDEO, new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1])); c.close(); } }), 1);
+  const put = requests.at(-1)!;
+  assert.equal(put.init?.method, "PUT");
+  assert.equal(put.url, `https://video.bunnycdn.com/library/12345/videos/${VIDEO}`);
+  assert.equal((put.init?.headers as any)["Content-Length"], "1");
+  assert.equal((put.init as any).duplex, "half");
+  assert.ok(requests.every((req) => !req.url.includes("/fetch")));
+  assert.equal(JSON.stringify(client.migrationUpload("admin", "replay", VIDEO)).includes(config.apiKey), false);
+});
+
 test("transcription uses Bunny play-data HLS/original URLs without Vimeo", async () => {
   const client = new BunnyStream(config, (async (url) => json(String(url).includes("/play?")
     ? { videoPlaylistUrl: "https://example.b-cdn.net/playlist.m3u8?token=signed", thumbnailUrl: rawVideo.thumbnailUrl }

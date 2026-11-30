@@ -349,6 +349,36 @@ export async function getVimeoVideoDownload(videoId: string, preference: "smalle
   return { link: smallest.link, size: smallest.size };
 }
 
+/** Migration must prefer the original/highest resolution, NOT the small audio-extraction copy.
+ * Only use downloads explicitly authorized by the authenticated Vimeo API.
+ * Expiring links are returned to server callers only, and never persisted.
+ */
+export async function getVimeoMigrationSource(videoId: string) {
+  if (!VIMEO_ACCESS_TOKEN) throw new Error("Vimeo access is not configured.");
+  const payload = await vimeoGet(`/videos/${encodeURIComponent(videoId)}?fields=download`);
+  const candidates = (Array.isArray(payload?.download) ? payload.download : [])
+    .filter((file: any) => {
+      try {
+        const url = new URL(file.link);
+        return url.protocol === "https:" && !url.username && !url.password
+          && /(^|\.)vimeo\.com$|(^|\.)vimeocdn\.com$/i.test(url.hostname)
+          && file.quality !== "hls" && (!file.type || file.type === "video/mp4");
+      } catch { return false; }
+    })
+    .sort((a: any, b: any) =>
+      Number(b.quality === "source") - Number(a.quality === "source")
+      || (Number(b.width) * Number(b.height) || 0) - (Number(a.width) * Number(a.height) || 0)
+      || (Number(b.size) || 0) - (Number(a.size) || 0));
+  const file = candidates[0];
+  if (!file) throw new Error("Vimeo did not authorize a downloadable MP4. Supply the original file instead; no player scraping is used.");
+  return {
+    link: file.link as string,
+    kind: (file.quality === "source" ? "original" : "download") as "original" | "download",
+    quality: typeof file.quality === "string" ? file.quality : null,
+    width: Number(file.width) || null, height: Number(file.height) || null, size: Number(file.size) || null,
+  };
+}
+
 async function listVimeoChapters(videoId: string): Promise<VimeoChapter[]> {
   const payload = await vimeoGet(
     `/videos/${encodeURIComponent(videoId)}/chapters?per_page=100&fields=uri,title,timecode`,

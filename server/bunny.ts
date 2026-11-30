@@ -157,6 +157,49 @@ export class BunnyStream {
 
   async video(id: string) { return this.publicVideo(await this.rawVideo(id)); }
 
+  collection(id: string) {
+    return this.request<{ guid: string; name: string }>(`/collections/${encodeURIComponent(id)}`);
+  }
+
+  createMigrationVideo(title: string, collectionId: string) {
+    return this.request<BunnyRawVideo>("/videos", { method: "POST", body: JSON.stringify({ title, collectionId }) });
+  }
+
+  async findMigrationVideo(title: string, collectionId: string) {
+    const matches: BunnyRawVideo[] = [];
+    for (let page = 1; page <= 100; page++) {
+      const params = new URLSearchParams({ search: title, collection: collectionId, page: String(page), itemsPerPage: "100" });
+      const data = await this.request<BunnyList<BunnyRawVideo>>(`/videos?${params}`);
+      matches.push(...data.items.filter((v) => v.title === title && v.collectionId === collectionId));
+      if (page * 100 >= data.totalItems) break;
+      if (page === 100) throw new BunnyError("Too many matching Bunny videos. Resolve the migration target manually.", 409);
+    }
+    if (matches.length > 1) throw new BunnyError("More than one migration target exists. Resolve the duplicate in Bunny before continuing.", 409);
+    return matches[0];
+  }
+
+  migrationUpload(actor: string, replay: string, videoId: string) {
+    const claim: UploadClaim = { actor, replay, video: videoId, library: this.libraryId, expires: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60 };
+    const encoded = Buffer.from(JSON.stringify(claim)).toString("base64url");
+    return this.credentials(videoId, `${encoded}.${this.signClaim(encoded)}`);
+  }
+
+  /** Stream to a durable video ID, so an interrupted retry cannot create a second video.
+   * Do not use Bunny's fetch API: that API allocates a new video on every attempt.
+   */
+  async uploadMigrationSource(videoId: string, body: ReadableStream<Uint8Array>, size?: number | null) {
+    let response: globalThis.Response;
+    try {
+      response = await this.fetcher(`https://video.bunnycdn.com/library/${this.libraryId}/videos/${encodeURIComponent(videoId)}`, {
+        method: "PUT", headers: { AccessKey: this.config.apiKey, "Content-Type": "application/octet-stream",
+          ...(size ? { "Content-Length": String(size) } : {}) },
+        body, duplex: "half", redirect: "error", signal: AbortSignal.timeout(6 * 60 * 60 * 1000),
+      } as RequestInit & { duplex: string });
+    } catch { throw new BunnyError("Video transfer was interrupted. Check status, then retry the same target."); }
+    const result = await response.json().catch(() => null) as { success?: boolean } | null;
+    if (!response.ok || result?.success !== true) throw new BunnyError("Bunny did not confirm the upload. Check status before retrying.");
+  }
+
   private tokenParameters(videoId: string, expires: number) {
     if (!this.config.tokenKey) return "";
     const token = createHash("sha256").update(`${this.config.tokenKey}${videoId}${expires}`).digest("hex");
