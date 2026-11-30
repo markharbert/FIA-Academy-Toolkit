@@ -4,6 +4,7 @@ import { formatTranscriptParagraphs } from "@shared/transcript-format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { BunnyCaptionStatus } from "@/components/bunny-caption-status";
 
 type TrainingChapter = {
   startSeconds: number;
@@ -19,6 +20,7 @@ type TrainingTranscriptStatusProps = {
   onSaveChapterTitles?: (titles: string[]) => Promise<void>;
   onRegenerateChapters?: () => void;
   isRegeneratingChapters?: boolean;
+  captionEndpoint?: string;
 };
 
 function formatTranscriptGeneratedAt(value: string): string | null {
@@ -172,10 +174,11 @@ export function TrainingTranscriptStatus({
   onSaveChapterTitles,
   onRegenerateChapters,
   isRegeneratingChapters,
+  captionEndpoint,
 }: TrainingTranscriptStatusProps) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  if (!updatedAt) return null;
+  if (!updatedAt) return captionEndpoint ? <BunnyCaptionStatus endpoint={captionEndpoint} /> : null;
   const formattedTranscript = transcriptText ? formatTranscriptParagraphs(transcriptText) : "";
 
   const copyTranscript = async () => {
@@ -186,6 +189,7 @@ export function TrainingTranscriptStatus({
 
   return (
     <>
+      {captionEndpoint && <BunnyCaptionStatus endpoint={captionEndpoint} />}
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="rounded-md border border-violet-100 bg-violet-50/60 text-xs text-violet-950">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">

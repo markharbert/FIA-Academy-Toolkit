@@ -84,6 +84,8 @@ import { enqueueImportedReplayTranscripts } from "./trainingReplayTranscriptWork
 import { createTopicPulseSearchHandler } from "./topic-pulse-search-route";
 import { registerCalendarSubscriptionRoutes, registerProjectCalendarFeedRoute } from "./calendar-subscriptions";
 
+import { registerBunnyCaptionRoutes } from "./bunny-caption-worker";
+
 const openai = new OpenAI({
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -430,6 +432,7 @@ export async function registerRoutes(
   );
 
   registerExtensionAuthRoutes(app, requireAuth);
+  registerBunnyCaptionRoutes(app, requireAdmin);
   registerCourseBunnyRoutes(app, requireAdmin, () => void wakeCourseBunnyImportWorker());
   registerBunnyRoutes(app, {
     requireAdmin,

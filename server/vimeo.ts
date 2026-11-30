@@ -88,6 +88,7 @@ export interface VimeoTextTrack {
 
 export interface VimeoTranscriptCue {
   startSeconds: number;
+  endSeconds?: number;
   text: string;
 }
 
@@ -206,6 +207,8 @@ function captionTextToTranscript(captionText: string): { text: string; cues: Vim
     const timestampLine = lines.find((line) => /-->\s*/.test(line));
     const timestamp = timestampLine?.match(/(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{3})?)\s*-->/)?.[1];
     const startSeconds = timestamp ? parseTimestamp(timestamp) : null;
+    const endTimestamp = timestampLine?.match(/-->\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{3})?)/)?.[1];
+    const endSeconds = endTimestamp ? parseTimestamp(endTimestamp) : null;
     const textLines = lines.filter((line) =>
       !/^\d+$/.test(line) &&
       !/^(?:\d+\s*)?\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{3})?\s*-->\s*/.test(line),
@@ -220,7 +223,9 @@ function captionTextToTranscript(captionText: string): { text: string; cues: Vim
       .replace(/&gt;/gi, ">")
       .replace(/\s+/g, " ")
       .trim();
-    if (text && startSeconds !== null && text !== cues.at(-1)?.text) cues.push({ startSeconds, text });
+    if (text && startSeconds !== null && text !== cues.at(-1)?.text) cues.push({
+      startSeconds, ...(endSeconds !== null && endSeconds > startSeconds ? { endSeconds } : {}), text,
+    });
   }
 
   const paragraphs: string[] = [];

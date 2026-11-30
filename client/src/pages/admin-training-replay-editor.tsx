@@ -821,6 +821,7 @@ export default function AdminTrainingReplayEditorPage() {
                </div>
              </div>
                <TrainingTranscriptStatus
+                 captionEndpoint={videoProvider === "bunny" ? `/api/admin/training-replays/${replayId}/bunny-captions` : undefined}
                  updatedAt={form.transcriptUpdatedAt}
                  source={form.transcriptSource}
                  transcriptText={form.transcriptText}

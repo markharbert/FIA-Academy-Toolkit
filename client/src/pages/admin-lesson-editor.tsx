@@ -1004,6 +1004,7 @@ export default function AdminLessonEditorPage() {
                 </div>
               </div>
               <TrainingTranscriptStatus
+                captionEndpoint={parseBunnyVideoUrl(lesson.videoUrl) ? `/api/admin/lessons/${lessonId}/bunny-captions` : undefined}
                 updatedAt={lesson.transcriptUpdatedAt}
                 source={lesson.transcriptSource}
                 transcriptText={lesson.transcriptText}

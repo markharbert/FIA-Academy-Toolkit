@@ -1,10 +1,13 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { bunnyEmbedUrl, parseBunnyVideoUrl } from "../shared/bunny-video";
+import { captionLanguage, transcriptWebVtt, TOOLKIT_CAPTION_SUFFIX } from "./bunny-captions";
+import type { LessonTranscriptCue } from "../shared/schema";
 
 type BunnyConfig = { apiKey: string; libraryId: string; tokenKey?: string };
 export type BunnyRawVideo = {
   guid: string; title: string; status: number; length: number; videoLibraryId: number;
   collectionId?: string; thumbnailUrl?: string | null; encodeProgress?: number;
+  captions?: Array<{ srclang: string; label: string }>;
 };
 type BunnyList<T> = { items: T[]; totalItems: number; currentPage: number; itemsPerPage: number };
 type PlayData = { thumbnailUrl?: string; originalUrl?: string; videoPlaylistUrl?: string; enableDRM?: boolean };
@@ -234,6 +237,44 @@ export class BunnyStream {
     });
     if (!result.success) throw new BunnyError("The transcript was saved, but Bunny could not update its chapter markers.");
     return mapped.length;
+  }
+
+  /** Native player captions; no player settings, DRM, chapters or signing keys are changed. */
+  async syncCaptions(videoId: string, cues: LessonTranscriptCue[], language?: string | null) {
+    let video: BunnyRawVideo;
+    try { video = await this.rawVideo(videoId); }
+    catch (error) {
+      // Removing captions is already satisfied if the recording itself was deleted.
+      if (!cues.length && error instanceof BunnyError && error.status === 404) return null;
+      throw error;
+    }
+    const managed = (video.captions || []).filter(c => c.label?.endsWith(TOOLKIT_CAPTION_SUFFIX));
+    if (cues.length) {
+      if (video.status !== 4) throw new BunnyError("Wait for Bunny video processing before syncing subtitles.", 409);
+      const { code, label } = captionLanguage(language);
+      // Never overwrite captions uploaded independently in the Bunny dashboard.
+      if (video.captions?.some(c => c.srclang.toLowerCase() === code.toLowerCase() && !c.label?.endsWith(TOOLKIT_CAPTION_SUFFIX))) {
+        throw new BunnyError("Bunny already has a caption track in this language. Remove or rename that track in Bunny before syncing Toolkit subtitles.", 409);
+      }
+      const vtt = transcriptWebVtt(cues, video.length);
+      // API contract: https://docs.bunny.net/api-reference/stream/manage-videos/add-caption
+      const result = await this.request<{ success: boolean; data?: { valid?: boolean } }>(
+        `/videos/${encodeURIComponent(videoId)}/captions/${encodeURIComponent(code)}`,
+        { method: "POST", body: JSON.stringify({ label, captionsFile: Buffer.from(vtt, "utf8").toString("base64") }) },
+      );
+      if (!result.success || result.data?.valid === false) throw new BunnyError("Bunny did not accept the subtitles. The saved transcript was not changed.");
+      // Upload first, then remove an old language. A failed upload keeps the old track.
+      for (const track of managed.filter(c => c.srclang !== code)) await this.removeCaption(videoId, track.srclang);
+      return { language: code, label };
+    }
+    for (const track of managed) await this.removeCaption(videoId, track.srclang);
+    return null;
+  }
+
+  private async removeCaption(videoId: string, language: string) {
+    const result = await this.request<{ success: boolean }>(
+      `/videos/${encodeURIComponent(videoId)}/captions/${encodeURIComponent(language)}`, { method: "DELETE" });
+    if (!result.success) throw new BunnyError("Bunny could not remove its old subtitles. Please retry.");
   }
 }
 

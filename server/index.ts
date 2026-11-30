@@ -12,6 +12,7 @@ import { startCfMembershipReconciliationScheduler } from "./cfMembershipReconcil
 import { startTrainingReplayTranscriptWorker } from "./trainingReplayTranscriptWorker";
 import { startCourseBunnyImportWorker } from "./course-bunny-worker";
 import { startCourseTranscriptWorker } from "./course-transcript-worker";
+import { startBunnyCaptionWorker } from "./bunny-caption-worker";
 import { startCfRecurringRevenueScheduler } from "./clickfunnels";
 import { db as startupDb, pool } from "./db";
 import { sql, eq, and } from "drizzle-orm";
@@ -1158,6 +1159,7 @@ async function runStartupMigrations() {
           startTrainingReplayTranscriptWorker();
           startCourseBunnyImportWorker();
           startCourseTranscriptWorker();
+          void startBunnyCaptionWorker().catch(() => console.warn("[Bunny subtitles] Could not start subtitle sync."));
 
           // Backfill DMO streak cache for existing users who have never had it
           // computed. It stays detached so it cannot block a healthy server.

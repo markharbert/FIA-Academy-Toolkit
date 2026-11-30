@@ -2311,7 +2311,17 @@ export const courseLessons = pgTable("course_lessons", {
   createdAt: timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
-export type LessonTranscriptCue = { startSeconds: number; text: string };
+export type LessonTranscriptCue = { startSeconds: number; endSeconds?: number; text: string };
+export const bunnyCaptionSync = pgTable("bunny_caption_sync", {
+  videoUrl: text("video_url").primaryKey(),
+  fingerprint: text("fingerprint"),
+  error: text("error"),
+  suppressed: boolean("suppressed").notNull().default(false),
+  requestVersion: integer("request_version").notNull().default(0),
+  completedVersion: integer("completed_version").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
 export const courseVideoMigrations = pgTable("course_video_migrations", {
   transcriptStatus: text("transcript_status").notNull().default("idle"),
   transcriptError: text("transcript_error"),
