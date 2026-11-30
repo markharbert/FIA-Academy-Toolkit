@@ -3,8 +3,9 @@
  * into the academy: Browse → Fetch & Select → Destination → Preview & Import.
  */
 
-import { useState, useCallback } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState, useCallback, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CfImportJobs } from "@/components/cf-import-jobs";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -504,6 +505,8 @@ type Step =
 
 export function CourseImportCard() {
   const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const pendingRequest = useRef<{ payload: string; key: string } | null>(null);
   const [step, setStep] = useState<Step>("idle");
   const [cfCourses, setCfCourses] = useState<CfCourse[]>([]);
   const [progressMsg, setProgressMsg] = useState("");
@@ -678,22 +681,22 @@ export function CourseImportCard() {
       setStep("importing");
       setImportErrors([]);
       try {
+        const payload = {
+          cfCourseTitle: structure?.cfCourseTitle ?? "",
+          cfCourseId: structure?.cfCourseId ?? "",
+          filteredTree: tree,
+          destination: { type: target.type, title: target.title, existingCourseId: target.existingCourseId || undefined },
+          promote: target.promote,
+        };
+        const serialized = JSON.stringify(payload);
+        if (pendingRequest.current?.payload !== serialized) {
+          pendingRequest.current = { payload: serialized, key: crypto.randomUUID() };
+        }
         const res = await fetch("/api/admin/cf/import/execute", {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            cfCourseTitle: structure?.cfCourseTitle ?? "",
-            cfCourseId: structure?.cfCourseId ?? "",
-            filteredTree: tree,
-            destination: {
-              type: target.type,
-              title: target.title,
-              existingCourseId:
-                target.existingCourseId || undefined,
-            },
-            promote: target.promote,
-          }),
+          body: JSON.stringify({ ...payload, requestKey: pendingRequest.current.key }),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -704,6 +707,13 @@ export function CourseImportCard() {
             : "";
           setImportErrors(Array.isArray(data.errors) ? data.errors : []);
           throw new Error([data.message ?? "Import failed", details].filter(Boolean).join(" "));
+        }
+        pendingRequest.current = null;
+        if (data.job) {
+          await queryClient.invalidateQueries({ queryKey: ["/api/admin/cf/import/jobs"] });
+          setStep("idle");
+          toast({ title: "Vault import started", description: "Progress is saved below. You can leave this page safely." });
+          return;
         }
         setImportResult(data);
         setStep("done");
@@ -716,7 +726,7 @@ export function CourseImportCard() {
         setStep("preview");
       }
     },
-    [structure, confirmedDestination, toast],
+    [structure, confirmedDestination, toast, queryClient],
   );
 
   // ── Reset ─────────────────────────────────────────────────────────────────
@@ -1344,6 +1354,7 @@ export function CourseImportCard() {
             </div>
           </div>
         )}
+        <CfImportJobs />
       </CardContent>
     </Card>
   );

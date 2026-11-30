@@ -56,3 +56,9 @@ For upload recovery browser tests, isolate Bunny provider records and transfers,
 **Why:** The user requires production records to remain untouched and explicitly prohibits bypassing application authentication during interruption tests.
 
 **How to apply:** Use in-memory provider fixtures or explicitly disposable Bunny resources; never reuse live replay/video records for destructive interruption scenarios.
+
+Do not revive the canceled Bunny fingerprint/duplicate-scan feature.
+
+**Why:** The user explicitly excluded it from further importer work.
+
+**How to apply:** Keep import reliability and recovery changes separate from fingerprinting or duplicate-scanning features.

@@ -4,6 +4,24 @@ import { pgTable, text, varchar, integer, serial, timestamp, jsonb, boolean, rea
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
+// Additive schema only: development push and managed Publish apply this table.
+export const cfImportJobs = pgTable("cf_import_jobs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  adminUserId: varchar("admin_user_id").notNull().references(() => users.id),
+  requestKey: varchar("request_key", { length: 100 }).notNull(),
+  sourceCourseId: text("source_course_id").notNull(),
+  sourceTitle: text("source_title").notNull(),
+  status: text("status").notNull().default("queued"),
+  items: jsonb("items").notNull().$type<import("./cf-import-jobs").CfImportJobItem[]>(),
+  leaseToken: text("lease_token"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("cf_import_jobs_request_key").on(table.adminUserId, table.requestKey),
+  index("cf_import_jobs_status_lease").on(table.status, table.leaseUntil),
+]);
+
 // Auth provider types for OAuth
 export const authProviders = ["local", "google", "facebook", "apple"] as const;
 export type AuthProvider = typeof authProviders[number];

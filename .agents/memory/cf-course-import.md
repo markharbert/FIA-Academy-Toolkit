@@ -15,7 +15,7 @@ A 4-step import UI at `/admin/clickfunnels` (CourseImportCard) backed by 3 serve
 
 **Concurrency cap**: Lesson fetches run at max 3 concurrent requests (`queue.shift()` worker pattern) to avoid CF rate limits.
 
-**Idempotency**: Every imported module gets `external_id = "cf-section-{cfId}"` and every lesson gets `external_id = "cf-lesson-{cfId}"`. Re-importing is safe — existing records are found by externalId and updated only if the title changed.
+**Idempotency**: Every imported module gets `external_id = "cf-section-{cfId}"` and every lesson gets `external_id = "cf-lesson-{cfId}"`. For Vault re-imports, existing titles, slugs, publication state, and nonempty content belong to admins, not ClickFunnels refreshes.
 
 **externalId columns**: Added via startup migration (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS external_id TEXT`) to `courses`, `course_modules`, and `course_lessons`. Not tracked in Drizzle schema push (handled by pool.query migration instead).
 
@@ -41,7 +41,6 @@ A 4-step import UI at `/admin/clickfunnels` (CourseImportCard) backed by 3 serve
 
 - The workspace ID is cached in process memory. A process restart will re-fetch it.
 - CF API field names assumed: `id`, `title`, `parent_id`, `sort_order`, `published_at` for sections; `id`, `title`, `sort_order`, `published_at` for lessons; `id`, `name`/`title` for courses. If CF changes its shape, the normalisation in `cf-import-client.ts` will need updating.
-- The execute route is synchronous — for very large courses it could hit a 30s timeout in some proxy configurations. If this becomes an issue, consider SSE for the execute step too.
 - ClickFunnels documents a single-lesson endpoint with a `body` field, but it has no dedicated course-video resource. Vimeo extraction therefore checks that documented content first, then only same-domain lesson-page HTML. A protected legacy video element that appears in neither cannot be imported automatically; surface it as unavailable rather than guessing a URL.
 
 ## Content recovery rule
@@ -51,6 +50,14 @@ Recover recognizable lesson HTML into draft content, common video URLs, thumbnai
 **Why:** ClickFunnels API bearer authentication can read course structure while protected learner URLs need Customer Center SSO. Learner URLs use the SSO domain and the complete nested section chain, excluding the structural root section; combining only the course and lesson slugs returns a branded 404 shell.
 
 **How to apply:** Render protected pages through SSO as the admin starting the scan, reject sign-in/404 pages, derive the full ancestor route, classify recovery honestly, and preserve existing admin-entered fields and resources.
+
+## Vault recovery checkpoints
+
+Treat each selected Vault lesson as independently recoverable work. A failed lesson must not undo successful drafts, and saving or retrying a recovered lesson must not require another ClickFunnels recovery.
+
+**Why:** Large selections outlive request deadlines; repeating SSO recovery after a save failure wastes the most expensive part of the import. Replay creation, transcript queueing, and the successful-item checkpoint must agree after a crash.
+
+**How to apply:** Preserve recovered content until the replay commit succeeds, commit the success marker with replay changes, and never reset successful items when retrying failures. Reclaim expired work rather than resetting every running job at startup, since another instance may still own it.
 
 ## Import performance rule
 

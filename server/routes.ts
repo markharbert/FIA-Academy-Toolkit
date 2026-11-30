@@ -86,6 +86,8 @@ import { registerCalendarSubscriptionRoutes, registerProjectCalendarFeedRoute } 
 
 import { registerBunnyCaptionRoutes } from "./bunny-caption-worker";
 
+import { CfImportInputError, CfImportJobRunner, registerCfImportJobRoutes, startCfImportJobWorker } from "./cf-import-jobs";
+
 const openai = new OpenAI({
   baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -374,7 +376,7 @@ async function requireSessionOwnership(req: Request, res: Response, next: NextFu
 }
 
 // Admin middleware
-async function requireAdmin(req: Request, res: Response, next: NextFunction) {
+export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   if (!req.session.userId) {
     return res.status(401).json({ message: "Authentication required" });
   }
@@ -2244,6 +2246,10 @@ export async function registerRoutes(
     return { rows, errors };
   }
 
+  const cfImportJobRunner = new CfImportJobRunner(collectTrainingReplayRows);
+  registerCfImportJobRoutes(app, requireAdmin, cfImportJobRunner);
+  startCfImportJobWorker(cfImportJobRunner);
+
   /** Recursively import a module node and its children into the DB (idempotent via externalId). */
   async function importModuleNode(
     node: CfTreeNode,
@@ -2417,7 +2423,18 @@ export async function registerRoutes(
       if (!["new", "existing", "training-library"].includes(destination.type)) {
         return res.status(400).json({ message: "Unsupported import destination." });
       }
-      if (destination.type !== "training-library" && !bunnyConfiguration().configured) {
+      if (destination.type === "training-library") {
+        try {
+          const job = await cfImportJobRunner.create(adminUser.id, req.body);
+          return res.status(202).json({ job });
+        } catch (error) {
+          if (error instanceof CfImportInputError) {
+            return res.status(400).json({ message: error.message });
+          }
+          throw error;
+        }
+      }
+      if (!bunnyConfiguration().configured) {
         return res.status(503).json({ message: "Configure Bunny Stream before importing a course. Its Vimeo videos will be copied to Bunny automatically." });
       }
 
@@ -2433,52 +2450,6 @@ export async function registerRoutes(
         },
       );
       console.log(`[CF Import] recovered selected lesson content in ${Date.now() - recoveryStartedAt}ms`);
-
-      if (destination.type === "training-library") {
-        const { rows, errors } = collectTrainingReplayRows(importTree);
-        if (errors.length > 0) {
-          return res.status(400).json({
-            message: "The selected lessons could not be imported. Fix the reported rows and try again.",
-            errors,
-          });
-        }
-        if (rows.length === 0) {
-          return res.status(400).json({ message: "Select at least one lesson to import into the training library." });
-        }
-
-        // The storage method validates and writes the complete batch in one
-        // transaction. A failed row therefore cannot leave a partial archive.
-        const importResult = await storage.importTrainingReplays(rows);
-        const importedExternalIds = new Set(rows.map((row) => row.externalId));
-        const importedReplayIds = (await storage.getTrainingReplays())
-          .filter((replay) =>
-            !!replay.externalId
-            && importedExternalIds.has(replay.externalId)
-            && !!replay.videoUrl
-            && !!extractVimeoVideoId(replay.videoUrl),
-          )
-          .map((replay) => replay.id);
-        const transcriptionsQueued = await enqueueImportedReplayTranscripts(importedReplayIds);
-        await storage.createAuditLog({
-          adminUserId: adminUser.id,
-          action: "cf_training_replay_import",
-          metadataJson: {
-            sourceCourseId: typeof cfCourseId === "string" ? cfCourseId : null,
-            replayCount: rows.length,
-            transcriptionsQueued,
-            ...importResult,
-          } as any,
-          ip: req.ip || null,
-          userAgent: req.get("user-agent") || null,
-        });
-        return res.json({
-          destination: "training-library",
-          ...importResult,
-          replayCount: rows.length,
-          transcriptionsQueued,
-          message: `Imported ${rows.length} replay${rows.length === 1 ? "" : "s"} as drafts and queued ${transcriptionsQueued} fresh transcript${transcriptionsQueued === 1 ? "" : "s"}.`,
-        });
-      }
 
       // Apply promotion: lift single root module's children up one level
       let importRoots: CfTreeNode[] = importTree;

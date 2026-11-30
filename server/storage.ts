@@ -113,6 +113,11 @@ type CourseNavigationModule = Pick<
   "id" | "courseId" | "parentModuleId" | "title" | "slug" | "status" | "sortOrder"
 >;
 
+export type TrainingReplayImportCommit = (
+  result: TrainingReplayImportResult,
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+) => Promise<void>;
+
 export type TrainingReplayImportRow = {
   externalId: string;
   title: string;
@@ -905,7 +910,7 @@ export interface IStorage {
   deleteTrainingReplay(id: string): Promise<boolean>;
   deleteTrainingReplays(ids: string[]): Promise<string[]>;
   reorderTrainingReplays(orderedIds: string[]): Promise<void>;
-  importTrainingReplays(rows: TrainingReplayImportRow[]): Promise<TrainingReplayImportResult>;
+  importTrainingReplays(rows: TrainingReplayImportRow[], commit?: TrainingReplayImportCommit): Promise<TrainingReplayImportResult>;
   getTrainingReplayResources(replayId: string): Promise<TrainingReplayResource[]>;
   createTrainingReplayResource(resource: InsertTrainingReplayResource): Promise<TrainingReplayResource>;
   updateTrainingReplayResource(id: string, updates: Partial<TrainingReplayResource>): Promise<TrainingReplayResource | undefined>;
@@ -6794,12 +6799,19 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
-  async importTrainingReplays(rows: TrainingReplayImportRow[]): Promise<TrainingReplayImportResult> {
+  async importTrainingReplays(rows: TrainingReplayImportRow[], commit?: TrainingReplayImportCommit): Promise<TrainingReplayImportResult> {
     if (rows.length === 0) {
       return { created: 0, updated: 0, videosImported: 0, videosSkipped: 0, videosUnavailable: 0, contentImported: 0, contentSkipped: 0, descriptionsImported: 0, descriptionsSkipped: 0, resourcesImported: 0 };
     }
 
     return db.transaction(async (tx) => {
+      if (commit) {
+        await tx.execute(sql`SET LOCAL lock_timeout = '15s'`);
+        await tx.execute(sql`SET LOCAL statement_timeout = '60s'`);
+      }
+      // Serialize import writers, and lock existing rows before choosing which
+      // empty fields to fill. An admin save cannot race with a stale snapshot.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(225001)`);
       const categoryNames = [...new Set(rows.map((row) => row.category?.trim()).filter((name): name is string => !!name))];
       if (categoryNames.length) {
         await tx.insert(trainingReplayCategories)
@@ -6810,7 +6822,7 @@ export class DatabaseStorage implements IStorage {
       const existing = await tx
         .select()
         .from(trainingReplays)
-        .where(inArray(trainingReplays.externalId, externalIds));
+        .where(inArray(trainingReplays.externalId, externalIds)).for("update");
       const existingByExternalId = new Map(existing.map((replay) => [replay.externalId!, replay]));
       const allReplays = await tx
         .select({
@@ -6846,7 +6858,7 @@ export class DatabaseStorage implements IStorage {
       for (const row of rows) {
         const current = existingByExternalId.get(row.externalId);
         let slug = current?.slug ?? slugify(row.title);
-        if (!current || current.title !== row.title) {
+        if (!current) {
           const baseSlug = slugify(row.title);
           slug = baseSlug;
           let suffix = 2;
@@ -6861,7 +6873,7 @@ export class DatabaseStorage implements IStorage {
           const category = current.category || row.category || null;
           const thumbnailUrl = current.thumbnailUrl || row.thumbnailUrl || null;
           await tx.update(trainingReplays).set({
-            title: row.title,
+            title: current.title,
             slug,
             videoUrl,
             content,
@@ -6873,7 +6885,7 @@ export class DatabaseStorage implements IStorage {
           }).where(eq(trainingReplays.id, current.id));
           const updatedReplay = {
             ...current,
-            title: row.title,
+            title: current.title,
             slug,
             videoUrl,
             sortOrder: baseIndex + imported.length,
@@ -6949,7 +6961,9 @@ export class DatabaseStorage implements IStorage {
           .where(eq(trainingReplays.id, replayId));
       }
 
-      return { created, updated, videosImported, videosSkipped, videosUnavailable, contentImported, contentSkipped, descriptionsImported, descriptionsSkipped, resourcesImported };
+      const result = { created, updated, videosImported, videosSkipped, videosUnavailable, contentImported, contentSkipped, descriptionsImported, descriptionsSkipped, resourcesImported };
+      await commit?.(result, tx);
+      return result;
     });
   }
 
