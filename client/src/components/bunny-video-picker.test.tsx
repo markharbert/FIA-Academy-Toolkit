@@ -89,3 +89,22 @@ test("direct upload uses signed credentials and surfaces processing failures", a
   expect(await screen.findByText("Bunny processing failed.")).toBeTruthy();
   expect(selected).not.toHaveBeenCalled();
 });
+
+test("repeated starts create one video and encoding prevents another upload", async () => {
+  await openPicker();
+  fireEvent.change(await screen.findByLabelText("Video file"), {
+    target: { files: [new File(["video data"], "training.mp4", { type: "video/mp4" })] },
+  });
+  const start = screen.getByRole("button", { name: /Start upload/i });
+  fireEvent.click(start);
+  fireEvent.click(start);
+  await waitFor(() => expect(uploads).toHaveLength(1));
+  expect(calls.filter((call) => call.url.endsWith("/bunny-upload"))).toHaveLength(1);
+  status = 2;
+  uploads[0].options.onSuccess();
+  await screen.findByText("Bunny is encoding this video");
+  const blockedStart = screen.getByRole("button", { name: /Start upload/i }) as HTMLButtonElement;
+  expect(blockedStart.disabled).toBe(true);
+  fireEvent.click(blockedStart);
+  expect(calls.filter((call) => call.url.endsWith("/bunny-upload"))).toHaveLength(1);
+});

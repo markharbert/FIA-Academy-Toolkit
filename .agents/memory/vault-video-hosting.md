@@ -50,3 +50,9 @@ For replacing Vault videos, the user chose **Move to Deleted** instead of perman
 **Why:** The user wants old trainings out of the active Bunny collection without losing the recordings.
 
 **How to apply:** Use Bunny's `Deleted` collection for the Vault replacement workflow. Keep the hosted recording; moving it does not revoke existing playback links or stop storage charges. Do not turn ordinary Vault-entry deletion into permanent Bunny-video deletion.
+
+For upload recovery browser tests, isolate Bunny provider records and transfers, but keep normal application login and admin authorization in place.
+
+**Why:** The user requires production records to remain untouched and explicitly prohibits bypassing application authentication during interruption tests.
+
+**How to apply:** Use in-memory provider fixtures or explicitly disposable Bunny resources; never reuse live replay/video records for destructive interruption scenarios.

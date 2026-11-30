@@ -133,6 +133,8 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   const [uploadingVideoId, setUploadingVideoId] = useState<string | null>(null);
   const [closePrompt, setClosePrompt] = useState(false);
   const [fileError, setFileError] = useState("");
+  const [preparingUpload, setPreparingUpload] = useState(false);
+  const preparingRef = useRef(false);
   const uploadRef = useRef<tus.Upload | null>(null);
   const activeRef = useRef(false);
 
@@ -228,7 +230,8 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   const selectedIsReady = selectedVideo?.status === 4;
   const uploadingVideo = uploadVideoQuery.data;
   const activeUpload = uploadPhase === "uploading";
-  const canStartUpload = configQuery.data?.configured && !!file && !!title.trim() && !activeUpload;
+  const canStartUpload = configQuery.data?.configured && !!file && !!title.trim()
+    && !activeUpload && !preparingUpload && !["encoding", "ready"].includes(uploadPhase);
   const collectionName = useMemo(
     () => collections.find((collection) => collection.guid === collectionId)?.name,
     [collections, collectionId],
@@ -304,7 +307,9 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
   }
 
   async function startUpload(resume = false) {
-    if (!file || !title.trim()) return;
+    if (!file || !title.trim() || preparingRef.current || activeRef.current || ["encoding", "ready"].includes(uploadPhase)) return;
+    preparingRef.current = true;
+    setPreparingUpload(true);
     setFileError("");
     setUploadError("");
     try {
@@ -365,6 +370,9 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
     } catch (error) {
       setUploadPhase("error");
       setUploadError(error instanceof Error ? error.message : "Couldn’t prepare the upload.");
+    } finally {
+      preparingRef.current = false;
+      setPreparingUpload(false);
     }
   }
 
@@ -660,13 +668,13 @@ export function BunnyVideoPicker({ replayId, onSelect }: { replayId: string; onS
                         </>
                       ) : uploadPhase === "paused" ? (
                         <>
-                          <Button type="button" className="gap-2" disabled={!file || !title.trim()} onClick={() => void startUpload(true)}><Play className="h-4 w-4" /> Resume upload</Button>
+                          <Button type="button" className="gap-2" disabled={!file || !title.trim() || preparingUpload} onClick={() => void startUpload(true)}><Play className="h-4 w-4" /> Resume upload</Button>
                           <Button type="button" variant="ghost" className="gap-2 text-destructive hover:text-destructive" onClick={cancelUpload}><X className="h-4 w-4" /> Cancel</Button>
                         </>
                       ) : uploadPhase === "failed" ? (
-                        <Button type="button" className="gap-2" disabled={!file || !title.trim()} onClick={() => void startUpload(false)}><UploadCloud className="h-4 w-4" /> Start a new upload</Button>
+                        <Button type="button" className="gap-2" disabled={!file || !title.trim() || preparingUpload} onClick={() => void startUpload(false)}><UploadCloud className="h-4 w-4" /> Start a new upload</Button>
                       ) : uploadPhase === "error" && uploadRecord?.fingerprint === (file ? fileFingerprint(file) : "") ? (
-                        <Button type="button" className="gap-2" disabled={!file} onClick={() => void startUpload(true)}><RefreshCw className="h-4 w-4" /> Retry upload</Button>
+                        <Button type="button" className="gap-2" disabled={!file || preparingUpload} onClick={() => void startUpload(true)}><RefreshCw className="h-4 w-4" /> Retry upload</Button>
                       ) : (
                         <Button type="button" className="gap-2" disabled={!canStartUpload} onClick={() => void startUpload(false)}><UploadCloud className="h-4 w-4" /> Start upload</Button>
                       )}
