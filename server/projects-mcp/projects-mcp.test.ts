@@ -842,6 +842,125 @@ async function getRecoveryContext() {
   return recoveryContext;
 }
 
+test("section, template, template-task and comment edits after the initial check require fresh in-client consent",
+  { timeout: 60000 }, async () => {
+  const c = await getRecoveryContext();
+  const conditionalDelete = storage.deleteUnchangedTarget;
+  const scenarios = [
+    ["section", "root"], ["section", "task"], ["section", "insert"], ["section", "move"], ["section", "destination"],
+    ["template", "root"], ["template", "child"], ["template", "insert"], ["template", "move"],
+    ["template_task", "root"], ["template_task", "child"], ["template_task", "insert"], ["template_task", "move"],
+    ["comment", "root"],
+  ] as const;
+  for (const [kind, change] of scenarios) {
+    const p = await storage.createProject(c.workspaceId, { name: `Atomic ${kind} ${change}` });
+    const section = await storage.createColumn(c.workspaceId, p.id, { name: "Approved section", sortOrder: 0 });
+    const destination = await storage.createColumn(c.workspaceId, p.id, { name: "Destination", sortOrder: 1 });
+    const t = await storage.createTask(c.workspaceId, p.id, { title: "Approved task", columnId: section.id });
+    const otherTask = await storage.createTask(c.workspaceId, p.id, { title: "Unrelated task", columnId: destination.id });
+    const comment = await storage.addTaskComment(t.id, c.workspaceId, "Approved comment");
+    const template = await storage.createTemplate(c.workspaceId, { name: "Approved template" });
+    const otherTemplate = await storage.createTemplate(c.workspaceId, { name: "Other template" });
+    const parent = await storage.createTemplateTask(c.workspaceId, template.id, { title: "Approved parent" });
+    const child = await storage.createTemplateTask(c.workspaceId, template.id, { title: "Approved child", parentTaskId: parent.id });
+    const otherChild = await storage.createTemplateTask(c.workspaceId, otherTemplate.id, { title: "Unrelated child" });
+    const id = kind === "section" ? section.id : kind === "template" ? template.id
+      : kind === "template_task" ? parent.id : comment.id;
+    const name = `delete_${kind}`;
+    const args = kind === "section" ? { section_id: id } : kind === "template" ? { template_id: id }
+      : kind === "template_task" ? { template_task_id: id } : { task_id: t.id, comment_id: id };
+    const preview = await executeProjectTool(name, { request_id: mutation(), ...args }, c);
+    let entered!: () => void, resume!: () => void;
+    const paused = new Promise<void>((resolve) => { entered = resolve; });
+    const released = new Promise<void>((resolve) => { resume = resolve; });
+    let reached = false;
+    storage.deleteUnchangedTarget = async (...parameters) => {
+      reached = true;
+      entered();
+      await released;
+      return conditionalDelete.apply(storage, parameters);
+    };
+    const attempt = executeProjectTool("confirm_deletion",
+      { request_id: mutation(), approval_id: preview.approvalId, confirmed: true }, c);
+    const rejected = assert.rejects(attempt, (error: any) => {
+      assert.equal(error.code, "stale_approval", `${kind} ${change}`);
+      assert.match(error.message, /Nothing was deleted/);
+      assert.match(error.message, /fresh deletion preview/);
+      assert.match(error.message, /explicit confirmation inside the AI client/);
+      return true;
+    });
+    // Surface an early failure rather than hanging if execution never reaches
+    // the conditional delete. This hook is strictly test-local.
+    void attempt.catch(() => entered());
+    let after: any;
+    try {
+      await paused;
+      assert.ok(reached, "Execution must pass the initial fingerprint check");
+      // Independent SQL writer, deliberately leaving updated_at untouched.
+      if (change === "root") {
+        const table = kind === "section" ? "project_columns" : kind === "template" ? "project_templates"
+          : kind === "template_task" ? "project_template_tasks" : "task_comments";
+        const field = kind === "section" || kind === "template" ? "name" : kind === "comment" ? "body" : "title";
+        await pool.query(`UPDATE ${table} SET ${field}='Newer content' WHERE id=$1`, [id]);
+      } else if (kind === "section") {
+        if (change === "task") await pool.query("UPDATE project_tasks SET notes='Newer notes' WHERE id=$1", [t.id]);
+        if (change === "insert") await pool.query(
+          "INSERT INTO project_tasks(user_id,project_id,column_id,title) VALUES($1,$2,$3,'New task')",
+          [c.workspaceId, p.id, section.id]);
+        if (change === "move") await pool.query("UPDATE project_tasks SET column_id=$2 WHERE id=$1", [otherTask.id, section.id]);
+        if (change === "destination") await pool.query("UPDATE project_columns SET name='New destination' WHERE id=$1", [destination.id]);
+      } else {
+        if (change === "child") await pool.query("UPDATE project_template_tasks SET notes='Newer notes' WHERE id=$1", [child.id]);
+        if (change === "insert") await pool.query(
+          "INSERT INTO project_template_tasks(user_id,template_id,parent_task_id,title) VALUES($1,$2,$3,'New child')",
+          [c.workspaceId, template.id, parent.id]);
+        if (change === "move") await pool.query(
+          "UPDATE project_template_tasks SET template_id=$2,parent_task_id=$3 WHERE id=$1", [otherChild.id, template.id, parent.id]);
+      }
+      after = await storage.getDeletionSnapshot(kind, id, c.workspaceId);
+    } finally {
+      resume();
+      storage.deleteUnchangedTarget = conditionalDelete;
+    }
+    await rejected;
+    assert.deepEqual(await storage.getDeletionSnapshot(kind, id, c.workspaceId), after,
+      "Stale confirmation must not delete or move any affected content");
+    assert.equal((await executeProjectTool("get_approval", { approval_id: preview.approvalId }, c)).status, "failed");
+    await assert.rejects(() => executeProjectTool("confirm_deletion",
+      { request_id: mutation(), approval_id: preview.approvalId, confirmed: true }, c),
+      (error: any) => error.code === "confirmation_unavailable");
+    const fresh = await executeProjectTool(name, { request_id: mutation(), ...args }, c);
+    assert.notEqual(fresh.approvalId, preview.approvalId);
+    await assert.rejects(() => executeProjectTool("confirm_deletion",
+      { request_id: mutation(), approval_id: fresh.approvalId, confirmed: false }, c));
+    assert.deepEqual(await storage.getDeletionSnapshot(kind, id, c.workspaceId), after);
+    const result = await executeProjectTool("confirm_deletion",
+      { request_id: mutation(), approval_id: fresh.approvalId, confirmed: true }, c);
+    assert.equal(result.status, "completed");
+    assert.equal(await storage.getDeletionSnapshot(kind, id, c.workspaceId), undefined);
+    if (kind === "section") {
+      assert.equal((await storage.getTask(t.id, c.workspaceId))?.columnId, destination.id);
+      assert.equal(result.result.counts.tasksMoved, after.tasks.length);
+    }
+    if (kind === "template" || kind === "template_task") {
+      assert.equal(await storage.getTemplateTask(child.id, c.workspaceId), undefined);
+      assert.equal(result.result.counts.templateTasks, after.tasks.length + (kind === "template_task" ? 1 : 0));
+    }
+  }
+});
+
+test("section deletion without another section clears task membership atomically", async () => {
+  const c = await getRecoveryContext();
+  const p = await storage.createProject(c.workspaceId, { name: "Last section" });
+  const section = await storage.createColumn(c.workspaceId, p.id, { name: "Only section" });
+  const t = await storage.createTask(c.workspaceId, p.id, { title: "Keep task", columnId: section.id });
+  const preview = await executeProjectTool("delete_section", { request_id: mutation(), section_id: section.id }, c);
+  const result = await executeProjectTool("confirm_deletion",
+    { request_id: mutation(), approval_id: preview.approvalId, confirmed: true }, c);
+  assert.equal(result.result.counts.tasksMoved, 1);
+  assert.equal((await storage.getTask(t.id, c.workspaceId))?.columnId, null);
+});
+
 test("deletion snapshots independently detect every cascading content change without timestamp updates", async () => {
   const c = await getRecoveryContext();
   for (const change of ["project", "task", "child", "comment", "attachment", "column"] as const) {

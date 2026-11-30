@@ -248,10 +248,9 @@ const definitions: Record<string, ToolDefinition> = {
     description: "Preview deletion of a board section. Its tasks move according to the app's normal section-deletion rules. Ask for confirmation in the AI conversation, then use confirm_deletion.",
     write: true, destructive: true, schema: z.object({ request_id: requestId, section_id: id }).strict(),
     run: async (a, c) => {
-      const section = await readEntity("project_columns", a.section_id, c.workspaceId);
-      const moved = (await storage.getTasksForProject(section.projectId, c.workspaceId)).filter((t) => t.columnId === section.id).length;
-      await storage.deleteColumn(a.section_id, c.workspaceId);
-      return { deleted: true, sectionId: section.id, name: section.name, counts: { sections: 1, tasksMoved: moved } };
+      const { root: section, tasks } = await deleteConfirmedTarget("section", a.section_id, c);
+      return { deleted: true, sectionId: section.id, name: section.name,
+        counts: { sections: 1, tasksMoved: tasks.filter((t) => t.user_id === c.workspaceId).length } };
     },
   },
   list_comments: {
@@ -279,7 +278,7 @@ const definitions: Record<string, ToolDefinition> = {
     write: true, destructive: true, schema: z.object({ request_id: requestId, task_id: id, comment_id: id }).strict(),
     run: async (a, c) => {
       await task(a.task_id, c);
-      if (!await storage.deleteTaskComment(a.task_id, a.comment_id, c.workspaceId)) return notFound("Comment");
+      await deleteConfirmedTarget("comment", a.comment_id, c);
       return { deleted: true, commentId: a.comment_id, counts: { comments: 1 } };
     },
   },
@@ -334,9 +333,7 @@ const definitions: Record<string, ToolDefinition> = {
     description: "Preview deletion of a template and its template tasks. Ask for confirmation in the AI conversation, then use confirm_deletion.",
     write: true, destructive: true, schema: z.object({ request_id: requestId, template_id: id }).strict(),
     run: async (a, c) => {
-      const t = await template(a.template_id, c);
-      const tasks = await storage.getTemplateTasks(a.template_id, c.workspaceId);
-      await storage.deleteTemplate(a.template_id, c.workspaceId);
+      const { root: t, tasks } = await deleteConfirmedTarget("template", a.template_id, c);
       return { deleted: true, templateId: t.id, name: t.name, counts: { templates: 1, templateTasks: tasks.length } };
     },
   },
@@ -363,9 +360,7 @@ const definitions: Record<string, ToolDefinition> = {
     description: "Preview deletion of a template task and its subtasks. Ask for confirmation in the AI conversation, then use confirm_deletion.",
     write: true, destructive: true, schema: z.object({ request_id: requestId, template_task_id: id }).strict(),
     run: async (a, c) => {
-      const t = await readEntity("project_template_tasks", a.template_task_id, c.workspaceId);
-      const children = (await storage.getTemplateTasks(t.templateId, c.workspaceId)).filter((child) => child.parentTaskId === t.id);
-      await storage.deleteTemplateTask(a.template_task_id, c.workspaceId);
+      const { root: t, tasks: children } = await deleteConfirmedTarget("template_task", a.template_task_id, c);
       return { deleted: true, templateTaskId: t.id, title: t.title, counts: { templateTasks: 1 + children.length } };
     },
   },
@@ -382,7 +377,6 @@ for (const definition of Object.values(projectTools)) {
 async function destructiveSnapshot(name: string, a: any, c: ToolContext) {
   if (contentTools[name]) return contentSnapshot(name, a, c);
   if (funnelTools[name]) return funnelSnapshot(a, c);
-  const ordered = (rows: any[]) => [...rows].sort((left, right) => left.id.localeCompare(right.id));
   let value: unknown;
   if (name === "preview_attachment_cleanup") {
     value = await cleanupSnapshot(a, c);
@@ -391,17 +385,19 @@ async function destructiveSnapshot(name: string, a: any, c: ToolContext) {
       name === "delete_project" ? a.project_id : a.task_id, c.workspaceId);
     if (!value) return notFound("Item");
   } else if (name === "delete_section") {
-    const root = await readEntity("project_columns", a.section_id, c.workspaceId);
-    value = { root, tasks: ordered((await storage.getTasksForProject(root.projectId, c.workspaceId)).filter((t) => t.columnId === root.id)) };
+    value = await storage.getDeletionSnapshot("section", a.section_id, c.workspaceId);
+    if (!value) return notFound("Section");
   } else if (name === "delete_template") {
-    value = { root: await readEntity("project_templates", a.template_id, c.workspaceId), tasks: ordered(await storage.getTemplateTasks(a.template_id, c.workspaceId)) };
+    value = await storage.getDeletionSnapshot("template", a.template_id, c.workspaceId);
+    if (!value) return notFound("Template");
   } else if (name === "delete_template_task") {
-    const root = await readEntity("project_template_tasks", a.template_task_id, c.workspaceId);
-    value = { root, tasks: ordered((await storage.getTemplateTasks(root.templateId, c.workspaceId)).filter((t) => t.parentTaskId === root.id)) };
+    value = await storage.getDeletionSnapshot("template_task", a.template_task_id, c.workspaceId);
+    if (!value) return notFound("Template task");
   } else if (name === "delete_comment") {
     await task(a.task_id, c);
-    value = (await storage.getTaskComments(a.task_id, c.workspaceId)).find((t) => t.id === a.comment_id && t.userId === c.workspaceId);
-    if (!value) return notFound("Comment");
+    const snapshot = await storage.getDeletionSnapshot("comment", a.comment_id, c.workspaceId);
+    if (!snapshot || snapshot.root.task_id !== a.task_id) return notFound("Comment");
+    value = snapshot;
   } else if (name === "delete_attachment") {
     value = await storage.getDeletionSnapshot("attachment", a.attachment_id, c.workspaceId);
     if (!value) return notFound("Attachment");
